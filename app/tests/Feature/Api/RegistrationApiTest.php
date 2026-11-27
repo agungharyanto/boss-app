@@ -11,6 +11,7 @@ use App\Models\CommissionRate;
 use App\Models\NetworkProfileGroup;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Models\Subscription;
 use App\Models\User;
 use Database\Seeders\RolesAndPermissionsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -290,5 +291,52 @@ class RegistrationApiTest extends TestCase
         $user = $this->userWithRole('billing');
 
         $this->actingAs($user)->getJson('/api/v1/referrals')->assertForbidden();
+    }
+
+    public function test_registering_with_package_and_fees_applies_them(): void
+    {
+        $user = $this->userWithRole('administrator');
+        $package = $this->package($user->tenant_id);
+
+        $response = $this->actingAs($user)->postJson('/api/v1/registrations', [
+            'name' => 'Pelanggan API Biaya',
+            'address' => 'Jl. API No. 1',
+            'phone_number' => '081299990027',
+            'ppp_package_id' => $package->id,
+            'tax_billable' => true,
+            'setup_fee' => 150000,
+            'device_ownership' => 'purchased',
+            'device_purchase_price' => 350000,
+        ]);
+
+        $response->assertCreated();
+
+        $subscription = Subscription::where('customer_id', $response->json('data.id'))->firstOrFail();
+        $this->assertSame('purchased', $subscription->device_ownership->value);
+        $this->assertDatabaseHas('subscription_charges', [
+            'subscription_id' => $subscription->id,
+            'type' => 'setup_fee',
+            'amount' => '150000.00',
+        ]);
+        $this->assertDatabaseHas('subscription_charges', [
+            'subscription_id' => $subscription->id,
+            'type' => 'device_purchase',
+            'amount' => '350000.00',
+        ]);
+    }
+
+    public function test_registering_without_package_creates_no_subscription_or_charges(): void
+    {
+        $user = $this->userWithRole('administrator');
+
+        $response = $this->actingAs($user)->postJson('/api/v1/registrations', [
+            'name' => 'Pelanggan API Tanpa Paket',
+            'address' => 'Jl. API No. 2',
+            'phone_number' => '081299990028',
+        ]);
+
+        $response->assertCreated();
+        $this->assertDatabaseCount('subscriptions', 0);
+        $this->assertDatabaseCount('subscription_charges', 0);
     }
 }

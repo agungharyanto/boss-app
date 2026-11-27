@@ -23,8 +23,8 @@ class InstallationTermsService
         Dengan menandatangani, saya ({nama_pelanggan}, beralamat di {alamat_pelanggan}) selaku pelanggan menyatakan bahwa:
         1. Data diri dan alamat pemasangan yang tercantum adalah benar, dan saya berhak menyetujui pemasangan di lokasi tersebut.
         2. Pemasangan telah selesai dilakukan teknisi dan layanan berfungsi saat serah terima, termasuk hasil uji kecepatan yang ditunjukkan teknisi.
-        3. Perangkat (modem/ONT dan kabel) yang terpasang adalah milik {nama_perusahaan} dan dipinjamkan selama saya berlangganan. Saya akan menjaganya dan tidak membongkar, memindahkan, atau memperjualbelikannya.
-        4. Saya mengetahui paket layanan {nama_paket}. Biaya pemasangan dan biaya perangkat adalah sesuai yang disepakati pada pendaftaran. Biaya berlangganan adalah Rp {biaya_bulanan} per bulan, dan saya akan membayar tepat waktu sesuai tanggal jatuh tempo pada tagihan.
+        3. {pernyataan_kepemilikan_perangkat}
+        4. Saya mengetahui paket layanan {nama_paket}. Biaya pemasangan: {biaya_instalasi}. Perangkat {status_perangkat}: {biaya_perangkat}. Biaya berlangganan adalah Rp {biaya_bulanan} per bulan, dan saya akan membayar tepat waktu sesuai tanggal jatuh tempo pada tagihan.
         5. Kecepatan pada paket adalah kecepatan maksimal ("hingga") dan dapat dipengaruhi kondisi jaringan, perangkat saya, serta WiFi di dalam rumah.
         6. Saya tidak akan memakai layanan untuk kegiatan yang melanggar hukum, dan tidak membagikan atau menjualnya kepada pihak lain tanpa izin tertulis.
         7. Gangguan layanan saya laporkan melalui Customer Service {nama_perusahaan} di {nomor_cs}, dan akan ditangani sesuai prosedur perusahaan.

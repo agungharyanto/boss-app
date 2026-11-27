@@ -194,6 +194,126 @@
         @endif
     </div>
 
+    {{-- Biaya & Perangkat (v0.27.1 — per langganan: tax_billable + sewa +
+         subscription_charges instalasi/pembelian perangkat) --}}
+    <div class="bg-white rounded-lg shadow p-4">
+        <h2 class="text-sm font-semibold text-gray-700 mb-3">Biaya &amp; Perangkat</h2>
+
+        @if (! $hasFeeSubscription)
+            <p class="text-sm text-gray-500">Pelanggan ini belum punya langganan — biaya &amp; perangkat dikelola saat langganan dibuat.</p>
+        @elseif ($editingFees)
+            <form wire:submit="updateFees" class="space-y-3"
+                  x-data="{
+                      ownership: @entangle('feeDeviceOwnership').live,
+                      rp(n) { return 'Rp ' + (Number(n) || 0).toLocaleString('id-ID'); }
+                  }">
+                <label class="inline-flex items-center gap-2">
+                    <input type="checkbox" wire:model="feeTaxBillable" class="rounded border-gray-300">
+                    <span class="text-sm font-medium text-gray-700">Tagihkan PPN</span>
+                </label>
+
+                <div>
+                    <label class="block text-sm font-medium text-gray-700">Biaya Instalasi (Rp)</label>
+                    @if ($feeSummary['setup_fee']['editable'])
+                        <input type="number" min="0" step="1000" wire:model="feeSetupFee" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm">
+                        @error('feeSetupFee') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                    @else
+                        <p class="mt-1 text-sm text-gray-600">Rp {{ number_format($feeSummary['setup_fee']['amount'], 0, ',', '.') }} — sudah masuk invoice #{{ $feeSummary['setup_fee']['invoice_id'] }} (tidak bisa diubah)</p>
+                    @endif
+                </div>
+
+                <div>
+                    <label class="block text-sm font-medium text-gray-700">Status Perangkat</label>
+                    <div class="mt-2 flex gap-4">
+                        <label class="inline-flex items-center gap-2">
+                            <input type="radio" value="loaned" wire:model.live="feeDeviceOwnership" class="border-gray-300">
+                            <span class="text-sm text-gray-700">Dipinjamkan</span>
+                        </label>
+                        <label class="inline-flex items-center gap-2">
+                            <input type="radio" value="purchased" wire:model.live="feeDeviceOwnership" class="border-gray-300">
+                            <span class="text-sm text-gray-700">Dibeli</span>
+                        </label>
+                    </div>
+                    @error('feeDeviceOwnership') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+
+                <div x-show="ownership === 'loaned'">
+                    <label class="block text-sm font-medium text-gray-700">Sewa Perangkat (Rp/bulan)</label>
+                    <input type="number" min="0" step="1000" wire:model="feeDeviceMonthlyRent" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm">
+                    <p class="text-xs text-gray-500 mt-1">0 = gratis (dipinjamkan)</p>
+                    @error('feeDeviceMonthlyRent') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+
+                <div x-show="ownership === 'purchased'">
+                    <label class="block text-sm font-medium text-gray-700">Harga Perangkat (Rp)</label>
+                    @if ($feeSummary['device_purchase']['editable'])
+                        <input type="number" min="0" step="1000" wire:model="feeDevicePurchasePrice" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm">
+                        @error('feeDevicePurchasePrice') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                    @else
+                        <p class="mt-1 text-sm text-gray-600">Rp {{ number_format($feeSummary['device_purchase']['amount'], 0, ',', '.') }} — sudah masuk invoice #{{ $feeSummary['device_purchase']['invoice_id'] }} (tidak bisa diubah)</p>
+                    @endif
+                </div>
+
+                <label class="inline-flex items-center gap-2">
+                    <input type="checkbox" wire:model="feePaidInField" class="rounded border-gray-300">
+                    <span class="text-sm text-gray-700">Biaya sekali bayar sudah dibayar di lapangan</span>
+                </label>
+
+                <div class="flex gap-2 pt-1">
+                    <button type="submit" class="px-4 py-2 bg-primary text-white rounded-md hover:opacity-90">Simpan</button>
+                    <button type="button" wire:click="cancelEditingFees" class="px-4 py-2 bg-gray-200 rounded-md hover:bg-gray-300">Batal</button>
+                </div>
+            </form>
+        @else
+            <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                <div>
+                    <dt class="text-gray-500">Tagihkan PPN</dt>
+                    <dd class="text-gray-900">{{ $feeSummary['tax_billable'] ? 'Ya' : 'Tidak' }}</dd>
+                </div>
+                <div>
+                    <dt class="text-gray-500">Biaya Instalasi</dt>
+                    <dd class="text-gray-900">
+                        @if ($feeSummary['setup_fee']['amount'] > 0 && $feeSummary['setup_fee']['status'] !== 'cancelled')
+                            Rp {{ number_format($feeSummary['setup_fee']['amount'], 0, ',', '.') }}
+                            <span class="text-xs text-gray-500">({{ $feeSummary['setup_fee']['status_label'] }}@if ($feeSummary['setup_fee']['invoice_id']) · #{{ $feeSummary['setup_fee']['invoice_id'] }}@endif)</span>
+                        @else
+                            Gratis
+                        @endif
+                    </dd>
+                </div>
+                <div>
+                    <dt class="text-gray-500">Status Perangkat</dt>
+                    <dd class="text-gray-900">{{ $feeSummary['device_ownership_label'] }}</dd>
+                </div>
+                <div>
+                    <dt class="text-gray-500">Biaya Perangkat</dt>
+                    <dd class="text-gray-900">
+                        @if ($feeSummary['device_ownership'] === 'loaned')
+                            @if ($feeSummary['device_monthly_rent'] > 0)
+                                Rp {{ number_format($feeSummary['device_monthly_rent'], 0, ',', '.') }} / bulan (sewa)
+                            @else
+                                Gratis (dipinjamkan)
+                            @endif
+                        @else
+                            @if ($feeSummary['device_purchase']['amount'] > 0 && $feeSummary['device_purchase']['status'] !== 'cancelled')
+                                Rp {{ number_format($feeSummary['device_purchase']['amount'], 0, ',', '.') }}
+                                <span class="text-xs text-gray-500">({{ $feeSummary['device_purchase']['status_label'] }}@if ($feeSummary['device_purchase']['invoice_id']) · #{{ $feeSummary['device_purchase']['invoice_id'] }}@endif)</span>
+                            @else
+                                Gratis
+                            @endif
+                        @endif
+                    </dd>
+                </div>
+            </dl>
+
+            @if ($canManage)
+                <button wire:click="startEditingFees" class="mt-3 text-sm text-primary hover:underline">
+                    Edit biaya &amp; perangkat
+                </button>
+            @endif
+        @endif
+    </div>
+
     {{-- Kredensial PPPoE (v0.12.2) — baca radcheck/radreply lewat
          App\Services\Network\RadiusCredentialService, sumber sama
          (RadiusUsernameResolver) yang dipakai kolom "Jatuh Tempo" di

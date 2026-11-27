@@ -25,6 +25,31 @@ class TermsRendererTest extends TestCase
         $this->assertSame('Hubungi PT Nusa di 0812, biaya Rp 150.000.', $out);
     }
 
+    public function test_renders_v0271_device_fee_variables(): void
+    {
+        $out = $this->renderer->render(
+            'Biaya pemasangan: {biaya_instalasi}. Perangkat {status_perangkat}: {biaya_perangkat}. {pernyataan_kepemilikan_perangkat}',
+            [
+                'biaya_instalasi' => 'Rp 150.000',
+                'status_perangkat' => 'Dibeli',
+                'biaya_perangkat' => 'Rp 350.000 (pembelian)',
+                'pernyataan_kepemilikan_perangkat' => 'Perangkat telah saya beli dan menjadi milik saya.',
+            ],
+        );
+
+        $this->assertSame(
+            'Biaya pemasangan: Rp 150.000. Perangkat Dibeli: Rp 350.000 (pembelian). Perangkat telah saya beli dan menjadi milik saya.',
+            $out,
+        );
+    }
+
+    public function test_v0271_device_fee_variables_are_whitelisted(): void
+    {
+        foreach (['biaya_instalasi', 'status_perangkat', 'biaya_perangkat', 'pernyataan_kepemilikan_perangkat'] as $v) {
+            $this->assertContains($v, TermsRenderer::WHITELIST);
+        }
+    }
+
     public function test_whitelisted_variable_missing_from_context_renders_empty(): void
     {
         $out = $this->renderer->render('Halo {nama_pelanggan}.', []);

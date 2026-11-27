@@ -9,6 +9,7 @@ use App\Models\Customer;
 use App\Models\CustomerAutoSendDeferral;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Services\Billing\SubscriptionFeeService;
 use App\Services\Installation\WorkOrderService;
 use Illuminate\Support\Facades\DB;
 
@@ -18,6 +19,7 @@ class RegistrationService
         private readonly CommissionAttributionService $commissionAttribution,
         private readonly SubscriptionService $subscriptionService,
         private readonly WorkOrderService $workOrderService,
+        private readonly SubscriptionFeeService $subscriptionFees,
     ) {}
 
     /**
@@ -56,12 +58,20 @@ class RegistrationService
      * migrasi ke alur satu-pintu), perilaku PERSIS seperti sebelumnya —
      * tidak ada Subscription/WorkOrder yang dibuat.
      *
+     * v0.27.1 — $fees (nullable): isian "Biaya & Perangkat" (tax_billable,
+     * setup_fee, device_ownership, device_monthly_rent, device_purchase_price,
+     * paid_in_field). HANYA diterapkan bila $subscription juga dibuat (biaya
+     * per LANGGANAN). Diterapkan DI DALAM transaksi yang sama lewat
+     * SubscriptionFeeService — registrasi yang ter-rollback tidak meninggalkan
+     * subscription_charges. $fees null → perilaku lama (tanpa biaya).
+     *
      * @param  array{name: string, address: string, phone_number: string, nik?: ?string, latitude?: ?float, longitude?: ?float, package?: ?string, ppp_package_id?: ?int}  $data
      * @param  ?array{ppp_package_id: int, scheduled_visit_at: ?string}  $subscription
+     * @param  ?array<string, mixed>  $fees
      */
-    public function register(array $data, ?Referrer $registeredBy = null, ?string $scheme = null, ?array $subscription = null): Customer
+    public function register(array $data, ?Referrer $registeredBy = null, ?string $scheme = null, ?array $subscription = null, ?array $fees = null): Customer
     {
-        $customer = DB::transaction(function () use ($data, $registeredBy, $scheme, $subscription) {
+        $customer = DB::transaction(function () use ($data, $registeredBy, $scheme, $subscription, $fees) {
             $customer = Customer::create([
                 ...$data,
                 'status' => CustomerStatus::Prospek,
@@ -86,6 +96,10 @@ class RegistrationService
                 ]);
 
                 $this->workOrderService->createFromSubscription($newSubscription, $subscription['scheduled_visit_at'] ?? null);
+
+                if ($fees !== null) {
+                    $this->subscriptionFees->apply($newSubscription, $fees, auth()->id());
+                }
             }
 
             return $customer;

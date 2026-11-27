@@ -10,10 +10,12 @@ use App\Exceptions\WorkOrderCloseException;
 use App\Models\CpeDevice;
 use App\Models\Customer;
 use App\Models\PppPackage;
+use App\Models\Subscription;
 use App\Models\Technician;
 use App\Models\WorkOrder;
 use App\Models\WorkOrderDevice;
 use App\Models\WorkOrderSignature;
+use App\Services\Billing\SubscriptionFeeService;
 use App\Services\Company\CompanyProfileService;
 use App\Services\Company\InstallationTermsService;
 use App\Services\Company\TermsRenderer;
@@ -59,6 +61,7 @@ class WorkOrderCloseService
         private readonly InstallationTermsService $installationTerms,
         private readonly TermsRenderer $termsRenderer,
         private readonly CompanyProfileService $companyProfiles,
+        private readonly SubscriptionFeeService $subscriptionFees,
     ) {}
 
     /**
@@ -100,6 +103,24 @@ class WorkOrderCloseService
 
         $monthly = $package?->sell_price;
 
+        // v0.27.1 — variabel biaya & kepemilikan perangkat dari langganan WO.
+        // {pernyataan_kepemilikan_perangkat} sudah memuat nama perusahaan
+        // yang ter-resolve (bukan placeholder bersarang). Tanpa langganan →
+        // default aman (dipinjamkan, gratis) supaya tutup WO tak pernah
+        // memblokir teknisi.
+        $subscription = $workOrder->subscription_id !== null
+            ? Subscription::withoutGlobalScopes()->find($workOrder->subscription_id)
+            : null;
+
+        $feeVars = $subscription !== null
+            ? $this->subscriptionFees->termsContext($subscription, $company['legal_name'])
+            : [
+                'biaya_instalasi' => 'Gratis',
+                'status_perangkat' => 'Dipinjamkan',
+                'biaya_perangkat' => 'Gratis (dipinjamkan)',
+                'pernyataan_kepemilikan_perangkat' => 'Perangkat (modem/ONT dan kabel) yang terpasang adalah milik '.$company['legal_name'].' dan dipinjamkan selama saya berlangganan. Saya akan menjaganya dan tidak membongkar, memindahkan, atau memperjualbelikannya.',
+            ];
+
         return [
             'nama_perusahaan' => $company['legal_name'],
             'alamat_perusahaan' => $company['address'],
@@ -109,6 +130,7 @@ class WorkOrderCloseService
             'nama_paket' => (string) ($package?->name ?? ''),
             'biaya_bulanan' => $monthly !== null ? number_format((float) $monthly, 0, ',', '.') : '',
             'tanggal' => now()->translatedFormat('d F Y'),
+            ...$feeVars,
         ];
     }
 

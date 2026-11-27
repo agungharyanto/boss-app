@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\DeviceOwnership;
 use App\Enums\SubscriptionStatus;
 use App\Models\Concerns\BelongsToResellerScope;
 use App\Models\Concerns\BelongsToTenant;
@@ -31,6 +32,9 @@ class Subscription extends Model
         // (dari `Expired` mixradius). Lihat migration
         // 2026_09_13_120000_add_expires_at_to_subscriptions_table.
         'expires_at',
+        // v0.27.1 — status + sewa perangkat per langganan.
+        'device_ownership',
+        'device_monthly_rent',
     ];
 
     protected function casts(): array
@@ -42,7 +46,14 @@ class Subscription extends Model
             'started_at' => 'date',
             'cancelled_at' => 'date',
             'expires_at' => 'date',
+            'device_ownership' => DeviceOwnership::class,
+            'device_monthly_rent' => 'decimal:2',
         ];
+    }
+
+    public function charges(): HasMany
+    {
+        return $this->hasMany(SubscriptionCharge::class);
     }
 
     public function customer(): BelongsTo

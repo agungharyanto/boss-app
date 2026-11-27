@@ -77,10 +77,18 @@ class InstallationTermsService
     public function saveNewVersion(int $tenantId, string $body, ?int $createdBy): InstallationTerms
     {
         return DB::transaction(function () use ($tenantId, $body, $createdBy) {
-            $maxVersion = (int) InstallationTerms::query()
+            // v0.27.1 fix — `lockForUpdate()->max()` ditolak PostgreSQL
+            // ("FOR UPDATE is not allowed with aggregate functions"), kelas
+            // bug yang sama dengan VpnWireguardNasBlock::allocateFor (v0.8.1).
+            // Kunci BARIS versi tertinggi yang nyata (bukan agregat), lalu
+            // hitung max di PHP — portable Postgres + SQLite, tetap mencegah
+            // angka versi kembar dari 2 simpan bersamaan.
+            $maxRow = InstallationTerms::query()
                 ->where('tenant_id', $tenantId)
+                ->orderByDesc('version')
                 ->lockForUpdate()
-                ->max('version');
+                ->first();
+            $maxVersion = (int) ($maxRow?->version ?? 0);
 
             return InstallationTerms::query()->create([
                 'tenant_id' => $tenantId,

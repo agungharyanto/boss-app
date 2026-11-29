@@ -3,6 +3,49 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.27.1 — Biaya Instalasi/Perangkat: data + input + S&K dinamis
+
+Sub-versi pertama cluster v0.27.0 (Biaya Registrasi/Perangkat/Kepemilikan). **INVOICE belum diubah — itu
+v0.27.2.** Pelanggan eksisting (527) tidak ditagih: cukup default kolom (loaned, sewa 0), tanpa
+`subscription_charges`.
+
+Data:
+- `subscriptions.device_ownership` (`App\Enums\DeviceOwnership`: loaned/purchased, default loaned) +
+  `device_monthly_rent`.
+- Tabel `subscription_charges` (`setup_fee`/`device_purchase`, status TERTUNDA/`pending`/`settled_externally`/
+  `cancelled`; unik `(subscription_id, type)`; anak billing `BelongsToTenant`). Enum
+  `SubscriptionChargeType`/`SubscriptionChargeStatus`.
+- `company_profiles.default_setup_fee`/`default_device_monthly_rent`/`default_device_purchase_price`.
+- 3 migrasi aditif (batch 113).
+
+Service (BOSS-006) — `App\Services\Billing\SubscriptionFeeService`:
+- `apply()` (tax_billable + ownership + sewa + sinkron charges; dibeli → sewa 0; charge `billed` read-only;
+  nominal 0 → charge `cancelled`), `summary()`, `termsContext()`, `defaults()`, `saveDefaults()`.
+
+Input:
+- Form Registrasi kartu "Biaya & Perangkat" (nilai awal dari default tenant); `RegistrationService` param
+  `$fees` (transaksi nested).
+- Detail Pelanggan kartu "Biaya & Perangkat" (edit per langganan, izin update customer).
+- API registrasi: field biaya opsional, satu-pintu + fees saat `ppp_package_id` ada (paritas form); tanpa
+  paket = pelanggan saja.
+- Pengaturan Perusahaan: section "Biaya Default Pelanggan Baru".
+
+S&K dinamis:
+- `TermsRenderer` whitelist 4 variabel baru `{biaya_instalasi}`/`{status_perangkat}`/`{biaya_perangkat}`/
+  `{pernyataan_kepemilikan_perangkat}`.
+- `DEFAULT_V1_BODY` pasal 3 (pernyataan kepemilikan perangkat) + pasal 4 (biaya instalasi/perangkat).
+- `WorkOrderCloseService::buildTermsContext` isi variabel baru dari langganan WO (snapshot).
+
+Fix (commit `9fa8d5c`): `InstallationTermsService::saveNewVersion` dibuat portable PostgreSQL —
+`lockForUpdate()->max()` ditolak Postgres (`FOR UPDATE is not allowed with aggregate functions`, kelas bug
+sama `VpnWireguardNasBlock::allocateFor` v0.8.1); kini kunci BARIS versi tertinggi (bukan agregat) lalu
+hitung max di PHP (portable Postgres + SQLite, tetap cegah angka versi kembar). Test SQLite tidak
+mereproduksi batasan ini.
+
+Test: `SubscriptionFeeService` (13), registrasi+fees (2 di `RegistrationServiceTest`), API (2 di
+`RegistrationApiTest`), `TermsRenderer` (2), `WorkOrderCloseTerms` (2), `CompanyProfileSettings` (2) —
+scoped hijau.
+
 ## v0.28.6 — Penutupan cluster v0.28.0 (Gerbang Kirim Otomatis Pelanggan)
 
 Menutup cluster v0.28.0. **Unifikasi logika:** keempat command lama (`whatsapp:send-due-reminders`,

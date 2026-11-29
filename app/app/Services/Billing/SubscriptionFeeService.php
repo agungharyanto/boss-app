@@ -166,7 +166,7 @@ class SubscriptionFeeService
         if ($ownership === DeviceOwnership::Loaned) {
             $rent = (float) $subscription->device_monthly_rent;
             $biayaPerangkat = $rent <= 0
-                ? 'Gratis (dipinjamkan)'
+                ? 'Gratis'
                 : $this->rupiah($rent).' per bulan (sewa)';
         } else {
             if ($device === null || (float) $device->amount <= 0 || $device->status === SubscriptionChargeStatus::Cancelled) {

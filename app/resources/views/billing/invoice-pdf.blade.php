@@ -146,9 +146,9 @@
 
         @if ($isReceipt)
             {{-- v0.13.5.5.1 — garis hijau tipis + kalimat jumlah diterima (khas
-                 kuitansi). Terbilang Indonesia TIDAK ditambahkan: Number::spell
-                 locale 'id' mengembalikan bahasa Inggris di ICU/environment ini,
-                 jadi dilewati sesuai instruksi (tanpa hand-roll). --}}
+                 kuitansi). v0.27.2: Terbilang Indonesia kini dirender di partial
+                 invoice-items-totals via App\Support\Terbilang (helper lokal,
+                 bukan Number::spell yang keluar bahasa Inggris di ICU ini). --}}
             <div class="receipt-rule"></div>
             <div class="receipt-amount">Telah diterima pembayaran sebesar <strong>{{ 'Rp '.number_format((float) $invoice->grand_total, 0, ',', '.') }}</strong>.</div>
         @endif

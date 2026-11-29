@@ -2,12 +2,15 @@
 
 namespace App\Services;
 
+use App\Enums\DeviceOwnership;
 use App\Enums\InvoiceStatus;
 use App\Enums\PaymentStatus;
+use App\Enums\SubscriptionChargeStatus;
 use App\Exceptions\InvalidInvoiceStatusTransitionException;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Subscription;
+use App\Models\SubscriptionCharge;
 use App\Services\Tax\TaxCalculationService;
 use App\Support\Billing\ManualPaymentInput;
 use Illuminate\Support\Carbon;
@@ -75,6 +78,19 @@ class InvoiceService
      *    grand_total=subtotal, TIDAK menulis reseller_tax_ledger) — dipakai
      *    saat `customers.tax_billable = false` (checklist PPN mati). Kontrak
      *    tax v0.3.3 tetap utuh untuk $applyTax=true.
+     *
+     * v0.27.2 — $includeSubscriptionExtras (default TRUE): setelah baris paket,
+     * tambahkan (a) baris "Biaya Sewa Perangkat" bila device_ownership=loaned &
+     * device_monthly_rent>0 (di SETIAP invoice periode), (b) satu baris per
+     * subscription_charge status pending (lalu charge → billed + invoice_id +
+     * billed_at), (c) charges settled_externally yang belum punya invoice_id
+     * TIDAK jadi line item & TIDAK masuk subtotal/pajak, hanya ditautkan ke
+     * invoice ini agar tampil sekali sebagai info. Base pajak = jumlah SEMUA
+     * line item (paket + sewa + charges pending). Baris charges dikunci
+     * lockForUpdate TANPA agregat (pelajaran v0.27.1: FOR UPDATE + aggregate
+     * ditolak PostgreSQL) agar tidak tertagih dua kali. Pemanggil migrasi/
+     * Perpanjang yang $overrideAmount-nya sudah total penuh mengirim FALSE.
+     * Pelanggan eksisting (sewa 0, tanpa charges) → tetap 1 baris, total sama.
      */
     public function generateForPeriod(
         Subscription $subscription,
@@ -84,8 +100,9 @@ class InvoiceService
         ?float $overrideAmount = null,
         ?string $overrideDescription = null,
         bool $applyTax = true,
+        bool $includeSubscriptionExtras = true,
     ): Invoice {
-        return DB::transaction(function () use ($subscription, $periodStart, $periodEnd, $dueDate, $overrideAmount, $overrideDescription, $applyTax) {
+        return DB::transaction(function () use ($subscription, $periodStart, $periodEnd, $dueDate, $overrideAmount, $overrideDescription, $applyTax, $includeSubscriptionExtras) {
             // whereDate() — a plain where() string-compares the raw stored
             // value, which can carry a time suffix depending on driver (see
             // TaxCalculationService::calculateForAmount for the full
@@ -102,8 +119,66 @@ class InvoiceService
             }
 
             $reseller = $subscription->reseller;
-            $baseAmount = $overrideAmount ?? (float) $subscription->monthly_amount;
-            $lineDescription = $overrideDescription ?? $subscription->name;
+            $packageAmount = $overrideAmount ?? (float) $subscription->monthly_amount;
+            $packageDescription = $overrideDescription ?? $subscription->name;
+
+            // Baris paket selalu ada (baris pertama).
+            $lineItems = [[
+                'description' => $packageDescription,
+                'quantity' => 1,
+                'unit_price' => $packageAmount,
+                'line_total' => $packageAmount,
+            ]];
+
+            /** @var list<SubscriptionCharge> $chargesToBill */
+            $chargesToBill = [];
+            /** @var list<SubscriptionCharge> $settledToAttach */
+            $settledToAttach = [];
+
+            if ($includeSubscriptionExtras) {
+                // (a) Sewa perangkat — loaned & rent>0.
+                $ownership = $subscription->device_ownership ?? DeviceOwnership::Loaned;
+                if ($ownership === DeviceOwnership::Loaned && (float) $subscription->device_monthly_rent > 0) {
+                    $rent = (float) $subscription->device_monthly_rent;
+                    $lineItems[] = [
+                        'description' => 'Biaya Sewa Perangkat',
+                        'quantity' => 1,
+                        'unit_price' => $rent,
+                        'line_total' => $rent,
+                    ];
+                }
+
+                // (b)/(c) charges belum tertagih — KUNCI BARIS (lockForUpdate
+                // TANPA agregat) di bawah transaksi yang sama → tak tertagih
+                // dua kali bila dua generate konkuren.
+                $charges = SubscriptionCharge::where('subscription_id', $subscription->id)
+                    ->whereIn('status', [
+                        SubscriptionChargeStatus::Pending->value,
+                        SubscriptionChargeStatus::SettledExternally->value,
+                    ])
+                    ->whereNull('invoice_id')
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
+
+                foreach ($charges as $charge) {
+                    if ($charge->status === SubscriptionChargeStatus::Pending) {
+                        $amount = (float) $charge->amount;
+                        $lineItems[] = [
+                            'description' => $charge->type->label(),
+                            'quantity' => 1,
+                            'unit_price' => $amount,
+                            'line_total' => $amount,
+                        ];
+                        $chargesToBill[] = $charge;
+                    } else {
+                        // settled_externally → info saja, bukan line item/total.
+                        $settledToAttach[] = $charge;
+                    }
+                }
+            }
+
+            $baseAmount = (float) array_sum(array_column($lineItems, 'line_total'));
 
             $breakdown = $applyTax
                 ? $this->taxService->calculateForAmount($reseller, $baseAmount, $periodStart)
@@ -127,13 +202,30 @@ class InvoiceService
                 'generated_at' => now(),
             ]);
 
-            $invoice->lineItems()->create([
-                'tenant_id' => $subscription->tenant_id,
-                'description' => $lineDescription,
-                'quantity' => 1,
-                'unit_price' => $baseAmount,
-                'line_total' => $baseAmount,
-            ]);
+            foreach ($lineItems as $line) {
+                $invoice->lineItems()->create([
+                    'tenant_id' => $subscription->tenant_id,
+                    'description' => $line['description'],
+                    'quantity' => $line['quantity'],
+                    'unit_price' => $line['unit_price'],
+                    'line_total' => $line['line_total'],
+                ]);
+            }
+
+            // (b) charges pending → billed (read-only) + tautkan invoice.
+            foreach ($chargesToBill as $charge) {
+                $charge->update([
+                    'status' => SubscriptionChargeStatus::Billed,
+                    'invoice_id' => $invoice->id,
+                    'billed_at' => now(),
+                ]);
+            }
+
+            // (c) settled_externally → tautkan invoice_id (status TETAP) agar
+            // rinciannya tampil sekali sebagai info di invoice ini.
+            foreach ($settledToAttach as $charge) {
+                $charge->update(['invoice_id' => $invoice->id]);
+            }
 
             if ($breakdown !== null) {
                 $this->taxService->writeLedgerEntry($breakdown, $reseller, Invoice::class, $invoice->id, $periodStart, 'system');
@@ -144,7 +236,7 @@ class InvoiceService
             // wasRecentlyCreated to false. Callers (GenerateDueInvoices)
             // rely on that flag to tell "just created" apart from "already
             // existed" without an extra query.
-            return $invoice->load('lineItems');
+            return $invoice->load(['lineItems', 'subscriptionCharges']);
         });
     }
 
@@ -239,9 +331,32 @@ class InvoiceService
         return $this->transition($invoice, InvoiceStatus::Overdue);
     }
 
+    /**
+     * v0.27.2 (keputusan 4) — membatalkan invoice JUGA melepas
+     * subscription_charges yang tertaut (dalam transaksi yang sama): Billed →
+     * Pending (invoice_id/billed_at null) agar bisa ditagih ulang di invoice
+     * berikutnya; SettledExternally → kosongkan invoice_id (status tetap) agar
+     * rinciannya bisa muncul lagi. Tidak ada jalur hard-delete invoice.
+     */
     public function cancel(Invoice $invoice): Invoice
     {
-        return $this->transition($invoice, InvoiceStatus::Cancelled);
+        return DB::transaction(function () use ($invoice) {
+            $cancelled = $this->transition($invoice, InvoiceStatus::Cancelled);
+
+            SubscriptionCharge::where('invoice_id', $invoice->id)
+                ->where('status', SubscriptionChargeStatus::Billed->value)
+                ->update([
+                    'status' => SubscriptionChargeStatus::Pending->value,
+                    'invoice_id' => null,
+                    'billed_at' => null,
+                ]);
+
+            SubscriptionCharge::where('invoice_id', $invoice->id)
+                ->where('status', SubscriptionChargeStatus::SettledExternally->value)
+                ->update(['invoice_id' => null]);
+
+            return $cancelled;
+        });
     }
 
     private function transition(Invoice $invoice, InvoiceStatus $target): Invoice

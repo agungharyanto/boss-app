@@ -3,6 +3,36 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.27.2 — Baris biaya di invoice/kuitansi + terbilang
+
+Sub-versi kedua cluster v0.27.0. Invoice/kuitansi kini menampilkan baris biaya sewa/instalasi/perangkat +
+terbilang Indonesia. Pelanggan eksisting (loaned, sewa 0, tanpa charges) tetap 1 baris, total sama.
+
+- `InvoiceService::generateForPeriod` — param baru `includeSubscriptionExtras` (default `true`). Setelah
+  baris paket: (a) "Biaya Sewa Perangkat" bila `device_ownership=loaned` & `device_monthly_rent>0` (di
+  SETIAP invoice periode), (b) satu baris per `subscription_charge` status `pending` → charge jadi `billed`
+  + `invoice_id` + `billed_at`, (c) `settled_externally` (belum ber-`invoice_id`) TIDAK jadi line item &
+  TIDAK masuk subtotal/pajak, hanya ditautkan `invoice_id` (info "sudah dibayar di lapangan" sekali). Base
+  pajak = jumlah SEMUA line item (paket + sewa + charges pending). Baris charges dikunci `lockForUpdate`
+  TANPA agregat (pelajaran v0.27.1: `FOR UPDATE` + aggregate ditolak PostgreSQL) → tak tertagih dua kali.
+- `InvoiceService::cancel()` — membatalkan invoice JUGA melepas charges tertaut (dalam transaksi yang sama):
+  `billed` → `pending` (invoice_id/billed_at null), `settled_externally` → invoice_id null (status tetap).
+- Pemanggil `generateForPeriod`: `GenerateDueInvoices` + `generateNextForSubscription` pakai default `true`;
+  `RenewalInvoiceService` (Perpanjang) + `PppoeVlan10MigrationService` (migrasi) kirim `false` karena
+  `overrideAmount` sudah mewakili total penuh.
+- Tampilan (partial `invoice-items-totals`, dipakai invoice + kuitansi + browser-print): baris "Terbilang"
+  di bawah Total + blok info "Sudah dibayar di lapangan (tidak termasuk total)".
+- `App\Support\Terbilang::rupiah()` — terbilang Rupiah Title Case + " Rupiah" (sampai triliun; sen → "…
+  Rupiah <n> Sen"), tanpa paket pihak ketiga (`Number::spell` locale id keluar bahasa Inggris di ICU ini).
+- `TermsRenderer`/`SubscriptionFeeService`: `{biaya_perangkat}` loaned sewa 0 → "Gratis" (bukan "Gratis
+  (dipinjamkan)"); varian lain tetap.
+- `Invoice::subscriptionCharges` relation; eager-load di `InvoicePdfService` + `InvoicePrintController`.
+- Catatan: **tenant 1 belum punya `tax_components` → PPN selalu 0** (jalur applyTax tetap berjalan; angka
+  pajak 0 karena tak ada komponen, bukan karena dilewati).
+- Test: `InvoiceGenerationTest` (9 kasus baru: sewa berulang, charge sekali, settled info, purchased,
+  applyTax true/false, split reseller, 1-baris, extras=false, void), `TerbilangTest` (23), penyesuaian
+  `SubscriptionFeeServiceTest`. Scoped set 196 hijau; DB test SQLite :memory:.
+
 ## v0.27.1 — Biaya Instalasi/Perangkat: data + input + S&K dinamis
 
 Sub-versi pertama cluster v0.27.0 (Biaya Registrasi/Perangkat/Kepemilikan). **INVOICE belum diubah — itu

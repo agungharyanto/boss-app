@@ -121,6 +121,9 @@ class PppoeVlan10MigrationService
             overrideAmount: $amount,
             overrideDescription: $lineDescription,
             applyTax: $applyTax,
+            // v0.27.2 — migrasi: $amount sudah mewakili total penuh dari sistem
+            // lama; JANGAN tambah sewa/charges (tak ada charges di jalur ini).
+            includeSubscriptionExtras: false,
         );
 
         $created = $invoice->wasRecentlyCreated;

@@ -72,4 +72,15 @@ class Invoice extends Model
     {
         return $this->hasMany(Payment::class);
     }
+
+    /**
+     * v0.27.2 — subscription_charges yang ditautkan ke invoice ini (invoice_id).
+     * Billed → sudah jadi line item; SettledExternally → tampil sebagai info
+     * "sudah dibayar di lapangan" (tidak termasuk total). Lihat
+     * InvoiceService::generateForPeriod / cancel.
+     */
+    public function subscriptionCharges(): HasMany
+    {
+        return $this->hasMany(SubscriptionCharge::class);
+    }
 }

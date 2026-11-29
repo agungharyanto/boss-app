@@ -38,3 +38,25 @@
     <tr><td>PPN ({{ rtrim(rtrim(number_format($taxRate, 2, '.', ''), '0'), '.') }}%)</td><td>{{ $rp($invoice->tax_total) }}</td></tr>
     <tr class="grand"><td>Total</td><td>{{ $rp($invoice->grand_total) }}</td></tr>
 </table>
+
+{{-- v0.27.2 — Terbilang (di bawah Total, invoice & kuitansi) --}}
+<div style="margin-top:6px;font-style:italic;font-size:11px;color:#374151">
+    Terbilang: {{ \App\Support\Terbilang::rupiah($invoice->grand_total) }}
+</div>
+
+{{-- v0.27.2 — info "sudah dibayar di lapangan" (tidak termasuk total):
+     subscription_charges settled_externally yang tertaut invoice ini. --}}
+@php
+    $settledInfo = ($invoice->relationLoaded('subscriptionCharges')
+            ? $invoice->subscriptionCharges
+            : $invoice->subscriptionCharges()->get())
+        ->filter(fn ($c) => $c->status === \App\Enums\SubscriptionChargeStatus::SettledExternally);
+@endphp
+@if ($settledInfo->isNotEmpty())
+    <div style="margin-top:10px;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;font-size:11px;color:#374151">
+        <div style="font-weight:700;margin-bottom:3px">Sudah dibayar di lapangan (tidak termasuk total)</div>
+        @foreach ($settledInfo as $c)
+            <div>{{ $c->type->label() }}: {{ $rp($c->amount) }}</div>
+        @endforeach
+    </div>
+@endif

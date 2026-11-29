@@ -89,6 +89,10 @@ class RenewalInvoiceService
             overrideAmount: $amount,
             overrideDescription: $description,
             applyTax: (bool) $customer->tax_billable,
+            // v0.27.2 — Perpanjang: $amount = sell_price = total penuh periode;
+            // pakai subscription "Perpanjangan Manual" tersembunyi (tanpa sewa/
+            // charges). JANGAN tambah extras.
+            includeSubscriptionExtras: false,
         );
 
         $created = $invoice->wasRecentlyCreated;

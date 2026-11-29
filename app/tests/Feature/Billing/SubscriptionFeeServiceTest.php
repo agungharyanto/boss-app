@@ -216,7 +216,8 @@ class SubscriptionFeeServiceTest extends TestCase
         $ctx = $this->service()->termsContext($sub->refresh(), 'PT Uji');
         $this->assertSame('Gratis', $ctx['biaya_instalasi']);
         $this->assertSame('Dipinjamkan', $ctx['status_perangkat']);
-        $this->assertSame('Gratis (dipinjamkan)', $ctx['biaya_perangkat']);
+        // v0.27.2 (keputusan 8) — loaned sewa 0 → "Gratis" (bukan "Gratis (dipinjamkan)").
+        $this->assertSame('Gratis', $ctx['biaya_perangkat']);
         $this->assertStringContainsString('milik PT Uji dan dipinjamkan', $ctx['pernyataan_kepemilikan_perangkat']);
     }
 

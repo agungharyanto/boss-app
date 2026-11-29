@@ -2,13 +2,17 @@
 
 namespace Tests\Feature\Billing;
 
+use App\Enums\DeviceOwnership;
 use App\Enums\InvoiceStatus;
+use App\Enums\SubscriptionChargeStatus;
+use App\Enums\SubscriptionChargeType;
 use App\Exceptions\InvalidInvoiceStatusTransitionException;
 use App\Models\Customer;
 use App\Models\Invoice;
 use App\Models\Reseller;
 use App\Models\ResellerTaxLedger;
 use App\Models\Subscription;
+use App\Models\SubscriptionCharge;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\InvoiceService;
@@ -198,5 +202,273 @@ class InvoiceGenerationTest extends TestCase
         $this->artisan('app:mark-overdue-invoices')->assertSuccessful();
 
         $this->assertEquals(InvoiceStatus::Overdue, $invoice->fresh()->status);
+    }
+
+    // ---- v0.27.2: baris biaya (sewa + charges) ----
+
+    private function makeSubscription(int $tenant, array $subOverrides = [], array $customerOverrides = [], ?int $resellerId = null): Subscription
+    {
+        $customer = Customer::factory()->create(array_merge([
+            'tenant_id' => $tenant,
+            'reseller_id' => $resellerId,
+            'tax_billable' => false,
+        ], $customerOverrides));
+
+        $subscription = app(SubscriptionService::class)->create($customer, [
+            'name' => 'Paket 10Mbps',
+            'monthly_amount' => 100000,
+            'billing_cycle_day' => 15,
+            'started_at' => now()->startOfMonth()->toDateString(),
+        ]);
+
+        if (! empty($subOverrides)) {
+            $subscription->update($subOverrides);
+        }
+
+        return $subscription->fresh();
+    }
+
+    private function charge(Subscription $s, SubscriptionChargeType $type, float $amount, SubscriptionChargeStatus $status): SubscriptionCharge
+    {
+        return SubscriptionCharge::create([
+            'tenant_id' => $s->tenant_id,
+            'subscription_id' => $s->id,
+            'customer_id' => $s->customer_id,
+            'type' => $type,
+            'description' => $type->label(),
+            'amount' => $amount,
+            'status' => $status,
+        ]);
+    }
+
+    public function test_loaned_rent_billed_every_period_and_pending_charge_billed_only_once(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 25000,
+        ]);
+        $setup = $this->charge($sub, SubscriptionChargeType::SetupFee, 150000, SubscriptionChargeStatus::Pending);
+
+        $svc = app(InvoiceService::class);
+
+        // Periode 1: paket + sewa + instalasi.
+        $inv1 = $svc->generateNextForSubscription($sub);
+        $desc1 = $inv1->lineItems->pluck('description')->all();
+        $this->assertCount(3, $inv1->lineItems);
+        $this->assertContains('Paket 10Mbps', $desc1);
+        $this->assertContains('Biaya Sewa Perangkat', $desc1);
+        $this->assertContains('Biaya Instalasi', $desc1);
+        $this->assertEquals(275000.0, (float) $inv1->subtotal);
+        $this->assertEquals(275000.0, (float) $inv1->grand_total);
+
+        $setup->refresh();
+        $this->assertEquals(SubscriptionChargeStatus::Billed, $setup->status);
+        $this->assertEquals($inv1->id, $setup->invoice_id);
+        $this->assertNotNull($setup->billed_at);
+
+        // Periode 2: paket + sewa, TANPA instalasi lagi.
+        $inv2 = $svc->generateNextForSubscription($sub->fresh());
+        $this->assertNotEquals($inv1->id, $inv2->id);
+        $desc2 = $inv2->lineItems->pluck('description')->all();
+        $this->assertCount(2, $inv2->lineItems);
+        $this->assertContains('Biaya Sewa Perangkat', $desc2);
+        $this->assertNotContains('Biaya Instalasi', $desc2);
+        $this->assertEquals(125000.0, (float) $inv2->subtotal);
+    }
+
+    public function test_settled_externally_charge_is_not_in_total_but_linked_to_first_invoice(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 0,
+        ]);
+        $settled = $this->charge($sub, SubscriptionChargeType::SetupFee, 150000, SubscriptionChargeStatus::SettledExternally);
+
+        $svc = app(InvoiceService::class);
+
+        $inv1 = $svc->generateNextForSubscription($sub);
+        // Hanya baris paket; settled_externally tidak jadi line item.
+        $this->assertCount(1, $inv1->lineItems);
+        $this->assertEquals(100000.0, (float) $inv1->subtotal);
+        $this->assertEquals(100000.0, (float) $inv1->grand_total);
+
+        $settled->refresh();
+        $this->assertEquals(SubscriptionChargeStatus::SettledExternally, $settled->status);
+        $this->assertEquals($inv1->id, $settled->invoice_id);
+        $this->assertNull($settled->billed_at);
+        // Tertaut sebagai info ke invoice pertama.
+        $this->assertTrue($inv1->subscriptionCharges->contains($settled->id));
+
+        // Periode 2: tetap 1 baris, settled tidak ditarik lagi (invoice_id tetap inv1).
+        $inv2 = $svc->generateNextForSubscription($sub->fresh());
+        $this->assertCount(1, $inv2->lineItems);
+        $this->assertEquals($inv1->id, $settled->fresh()->invoice_id);
+    }
+
+    public function test_purchased_bills_device_purchase_charge_without_rent_line(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Purchased,
+            'device_monthly_rent' => 0,
+        ]);
+        $this->charge($sub, SubscriptionChargeType::DevicePurchase, 350000, SubscriptionChargeStatus::Pending);
+
+        $inv = app(InvoiceService::class)->generateNextForSubscription($sub);
+        $desc = $inv->lineItems->pluck('description')->all();
+        $this->assertCount(2, $inv->lineItems);
+        $this->assertContains('Pembelian Perangkat', $desc);
+        $this->assertNotContains('Biaya Sewa Perangkat', $desc);
+        $this->assertEquals(450000.0, (float) $inv->subtotal);
+    }
+
+    public function test_tax_applies_to_full_base_including_rent_and_charges(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $ppn = app(TaxComponentService::class)->create([
+            'code' => 'PPN', 'name' => 'PPN', 'type' => 'percentage', 'rate' => 11,
+            'effective_from' => now()->startOfMonth()->toDateString(),
+        ]);
+        app(ResellerTaxPolicyService::class)->setPolicy(null, $ppn, 'customer_borne', null, now()->startOfMonth());
+
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 25000,
+        ], ['tax_billable' => true]);
+        $this->charge($sub, SubscriptionChargeType::SetupFee, 150000, SubscriptionChargeStatus::Pending);
+
+        // generateNextForSubscription → applyTax=true (default). Base 275000.
+        $inv = app(InvoiceService::class)->generateNextForSubscription($sub);
+        $this->assertEquals(275000.0, (float) $inv->subtotal);
+        $this->assertEquals(30250.0, (float) $inv->tax_total); // 275000 * 11%
+        $this->assertEquals(305250.0, (float) $inv->grand_total);
+    }
+
+    public function test_apply_tax_false_skips_tax_entirely(): void
+    {
+        $admin = $this->actingAsAdmin();
+        app(ResellerTaxPolicyService::class)->setPolicy(
+            null,
+            app(TaxComponentService::class)->create([
+                'code' => 'PPN', 'name' => 'PPN', 'type' => 'percentage', 'rate' => 11,
+                'effective_from' => now()->startOfMonth()->toDateString(),
+            ]),
+            'customer_borne', null, now()->startOfMonth()
+        );
+
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 25000,
+        ]);
+        $this->charge($sub, SubscriptionChargeType::SetupFee, 150000, SubscriptionChargeStatus::Pending);
+
+        [$ps, $pe, $due] = app(InvoiceService::class)->previewNextPeriod($sub);
+        $inv = app(InvoiceService::class)->generateForPeriod($sub, $ps, $pe, $due, applyTax: false);
+
+        $this->assertEquals(275000.0, (float) $inv->subtotal);
+        $this->assertEquals(0.0, (float) $inv->tax_total);
+        $this->assertEquals(275000.0, (float) $inv->grand_total);
+        $this->assertDatabaseMissing('reseller_tax_ledger', ['reference_id' => $inv->id, 'reference_type' => Invoice::class]);
+    }
+
+    public function test_reseller_split_applies_to_base_including_extras(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $reseller = Reseller::factory()->create(['tenant_id' => $admin->tenant_id]);
+        $ppn = app(TaxComponentService::class)->create([
+            'code' => 'PPN', 'name' => 'PPN', 'type' => 'percentage', 'rate' => 11,
+            'effective_from' => now()->startOfMonth()->toDateString(),
+        ]);
+        app(ResellerTaxPolicyService::class)->setPolicy($reseller, $ppn, 'split', 30, now()->startOfMonth());
+
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 20000,
+        ], ['tax_billable' => true], $reseller->id);
+        $this->charge($sub, SubscriptionChargeType::SetupFee, 50000, SubscriptionChargeStatus::Pending);
+
+        // Base = 100000 + 20000 + 50000 = 170000. PPN 11% = 18700.
+        $inv = app(InvoiceService::class)->generateNextForSubscription($sub);
+        $this->assertEquals(170000.0, (float) $inv->subtotal);
+        $this->assertEquals(18700.0, (float) $inv->tax_total);
+        $this->assertEquals(188700.0, (float) $inv->grand_total);
+
+        $ledger = ResellerTaxLedger::where('reference_type', Invoice::class)->where('reference_id', $inv->id)->first();
+        $this->assertEquals(5610.0, (float) $ledger->customer_borne_amount); // 30% of 18700
+        $this->assertEquals(13090.0, (float) $ledger->reseller_borne_amount); // 70% of 18700
+    }
+
+    public function test_customer_without_fees_stays_single_line(): void
+    {
+        $admin = $this->actingAsAdmin();
+        // default: loaned, rent 0, tanpa charges.
+        $sub = $this->makeSubscription($admin->tenant_id);
+
+        $inv = app(InvoiceService::class)->generateNextForSubscription($sub);
+        $this->assertCount(1, $inv->lineItems);
+        $this->assertEquals(100000.0, (float) $inv->subtotal);
+        $this->assertEquals(100000.0, (float) $inv->grand_total);
+    }
+
+    public function test_include_subscription_extras_false_ignores_rent_and_charges(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 25000,
+        ]);
+        $pending = $this->charge($sub, SubscriptionChargeType::SetupFee, 150000, SubscriptionChargeStatus::Pending);
+
+        [$ps, $pe, $due] = app(InvoiceService::class)->previewNextPeriod($sub);
+        $inv = app(InvoiceService::class)->generateForPeriod(
+            $sub, $ps, $pe, $due,
+            overrideAmount: 100000,
+            overrideDescription: 'Perpanjangan Manual',
+            applyTax: false,
+            includeSubscriptionExtras: false,
+        );
+
+        $this->assertCount(1, $inv->lineItems);
+        $this->assertEquals('Perpanjangan Manual', $inv->lineItems->first()->description);
+        $this->assertEquals(100000.0, (float) $inv->subtotal);
+
+        // Charge TIDAK tertagih.
+        $pending->refresh();
+        $this->assertEquals(SubscriptionChargeStatus::Pending, $pending->status);
+        $this->assertNull($pending->invoice_id);
+    }
+
+    public function test_cancelling_invoice_unwinds_linked_charges(): void
+    {
+        $admin = $this->actingAsAdmin();
+        $sub = $this->makeSubscription($admin->tenant_id, [
+            'device_ownership' => DeviceOwnership::Loaned,
+            'device_monthly_rent' => 0,
+        ]);
+        $pending = $this->charge($sub, SubscriptionChargeType::SetupFee, 150000, SubscriptionChargeStatus::Pending);
+        $settled = $this->charge($sub, SubscriptionChargeType::DevicePurchase, 350000, SubscriptionChargeStatus::SettledExternally);
+
+        $svc = app(InvoiceService::class);
+        $inv = $svc->generateNextForSubscription($sub);
+
+        // Terbilled + tertaut.
+        $this->assertEquals(SubscriptionChargeStatus::Billed, $pending->fresh()->status);
+        $this->assertEquals($inv->id, $pending->fresh()->invoice_id);
+        $this->assertEquals($inv->id, $settled->fresh()->invoice_id);
+
+        // Batalkan (Draft → Cancelled).
+        $svc->cancel($inv);
+
+        // Billed → Pending (invoice_id/billed_at null); settled → invoice_id null (status tetap).
+        $pending->refresh();
+        $this->assertEquals(SubscriptionChargeStatus::Pending, $pending->status);
+        $this->assertNull($pending->invoice_id);
+        $this->assertNull($pending->billed_at);
+
+        $settled->refresh();
+        $this->assertEquals(SubscriptionChargeStatus::SettledExternally, $settled->status);
+        $this->assertNull($settled->invoice_id);
     }
 }

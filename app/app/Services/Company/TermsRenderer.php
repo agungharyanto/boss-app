@@ -103,7 +103,7 @@ class TermsRenderer
             'tanggal' => now()->translatedFormat('d F Y'),
             'biaya_instalasi' => 'Rp 150.000',
             'status_perangkat' => 'Dipinjamkan',
-            'biaya_perangkat' => 'Gratis (dipinjamkan)',
+            'biaya_perangkat' => 'Gratis',
             'pernyataan_kepemilikan_perangkat' => 'Perangkat (modem/ONT dan kabel) yang terpasang adalah milik PT Contoh Jaringan Nusantara dan dipinjamkan selama saya berlangganan. Saya akan menjaganya dan tidak membongkar, memindahkan, atau memperjualbelikannya.',
         ];
     }

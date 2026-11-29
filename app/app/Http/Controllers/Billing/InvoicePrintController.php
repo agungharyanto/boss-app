@@ -33,7 +33,7 @@ class InvoicePrintController extends Controller
         $format = $request->query('format') === 'thermal' ? 'thermal' : 'standard';
         $width = $request->query('width') === '58' ? '58' : '80'; // thermal only
 
-        $invoice->load(['customer', 'lineItems', 'reseller']);
+        $invoice->load(['customer', 'lineItems', 'reseller', 'subscriptionCharges']);
 
         $tenantName = Tenant::find($invoice->tenant_id)?->name ?? config('app.name');
 

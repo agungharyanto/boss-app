@@ -43,7 +43,7 @@ class InvoicePdfService
 
     public function render(Invoice $invoice): string
     {
-        $invoice->loadMissing(['customer', 'lineItems', 'reseller']);
+        $invoice->loadMissing(['customer', 'lineItems', 'reseller', 'subscriptionCharges']);
 
         $company = $this->companyProfiles->resolveFor($invoice->tenant_id, $invoice->reseller_id);
         $company['footer_note'] = config('invoice.footer_note');
@@ -71,7 +71,7 @@ class InvoicePdfService
             throw new InvalidArgumentException('Kuitansi hanya untuk invoice berstatus Lunas.');
         }
 
-        $invoice->loadMissing(['customer', 'lineItems', 'reseller']);
+        $invoice->loadMissing(['customer', 'lineItems', 'reseller', 'subscriptionCharges']);
 
         $company = $this->companyProfiles->resolveFor($invoice->tenant_id, $invoice->reseller_id);
         $company['footer_note'] = config('invoice.footer_note');

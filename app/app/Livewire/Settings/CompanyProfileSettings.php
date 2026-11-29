@@ -3,6 +3,7 @@
 namespace App\Livewire\Settings;
 
 use App\Models\CompanyProfile;
+use App\Services\Billing\SubscriptionFeeService;
 use App\Services\Company\CompanyProfileService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Facades\Storage;
@@ -49,6 +50,14 @@ class CompanyProfileSettings extends Component
 
     public ?TemporaryUploadedFile $logo = null;
 
+    // v0.27.1 — "Biaya Default Pelanggan Baru" per tenant (pengisi awal form
+    // registrasi; tidak terhubung lagi setelah tersimpan di langganan).
+    public float $defaultSetupFee = 0;
+
+    public float $defaultDeviceMonthlyRent = 0;
+
+    public float $defaultDevicePurchasePrice = 0;
+
     public bool $hasLogo = false;
 
     public ?string $lastUpdatedAt = null;
@@ -74,11 +83,14 @@ class CompanyProfileSettings extends Component
         $this->fillFromProfile($profile);
     }
 
-    public function save(CompanyProfileService $service): void
+    public function save(CompanyProfileService $service, SubscriptionFeeService $feeService): void
     {
         $this->authorize('manage', CompanyProfile::class);
 
         $validated = $this->validate([
+            'defaultSetupFee' => ['numeric', 'min:0'],
+            'defaultDeviceMonthlyRent' => ['numeric', 'min:0'],
+            'defaultDevicePurchasePrice' => ['numeric', 'min:0'],
             'legalName' => ['nullable', 'string', 'max:255'],
             'brandName' => ['nullable', 'string', 'max:255'],
             'address' => ['nullable', 'string', 'max:1000'],
@@ -123,6 +135,13 @@ class CompanyProfileSettings extends Component
         }
 
         $profile->update($data);
+
+        // v0.27.1 — biaya default (logika di SubscriptionFeeService, BOSS-006).
+        $feeService->saveDefaults($tenantId, [
+            'setup_fee' => $this->defaultSetupFee,
+            'device_monthly_rent' => $this->defaultDeviceMonthlyRent,
+            'device_purchase_price' => $this->defaultDevicePurchasePrice,
+        ], auth()->id());
 
         $this->reset('logo');
         $this->fillFromProfile($profile->fresh());
@@ -186,6 +205,9 @@ class CompanyProfileSettings extends Component
         $this->bankAccountNumber = (string) ($profile->bank_account_number ?? '');
         $this->bankAccountHolder = (string) ($profile->bank_account_holder ?? '');
         $this->hasLogo = $profile->logo_path !== null;
+        $this->defaultSetupFee = (float) ($profile->default_setup_fee ?? 0);
+        $this->defaultDeviceMonthlyRent = (float) ($profile->default_device_monthly_rent ?? 0);
+        $this->defaultDevicePurchasePrice = (float) ($profile->default_device_purchase_price ?? 0);
         $this->lastUpdatedAt = $profile->updated_at?->translatedFormat('d M Y H:i');
     }
 }

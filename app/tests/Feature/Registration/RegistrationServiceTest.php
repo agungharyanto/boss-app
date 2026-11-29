@@ -12,6 +12,7 @@ use App\Models\CommissionRate;
 use App\Models\NetworkProfileGroup;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Models\Subscription;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\RegistrationService;
@@ -164,6 +165,76 @@ class RegistrationServiceTest extends TestCase
             'scheme' => null,
             'amount' => null,
         ]);
+    }
+
+    public function test_registering_with_subscription_and_fees_applies_them(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $user = User::factory()->create(['tenant_id' => $tenant->id]);
+        $this->actingAs($user);
+
+        $package = $this->package($tenant);
+
+        $customer = app(RegistrationService::class)->register([
+            'name' => 'Pelanggan Dengan Biaya',
+            'address' => 'Jl. Biaya No. 1',
+            'phone_number' => '081377777020',
+            'ppp_package_id' => $package->id,
+        ], null, null, [
+            'ppp_package_id' => $package->id,
+            'scheduled_visit_at' => null,
+        ], [
+            'tax_billable' => true,
+            'setup_fee' => 150000,
+            'device_ownership' => 'purchased',
+            'device_monthly_rent' => 25000,
+            'device_purchase_price' => 350000,
+            'paid_in_field' => false,
+        ]);
+
+        $this->assertTrue((bool) $customer->refresh()->tax_billable);
+
+        $subscription = Subscription::where('customer_id', $customer->id)->firstOrFail();
+        $this->assertSame('purchased', $subscription->device_ownership->value);
+        $this->assertSame('0.00', $subscription->device_monthly_rent); // dibeli → sewa dipaksa 0
+
+        $this->assertDatabaseHas('subscription_charges', [
+            'subscription_id' => $subscription->id,
+            'type' => 'setup_fee',
+            'amount' => '150000.00',
+            'status' => 'pending',
+        ]);
+        $this->assertDatabaseHas('subscription_charges', [
+            'subscription_id' => $subscription->id,
+            'type' => 'device_purchase',
+            'amount' => '350000.00',
+            'status' => 'pending',
+        ]);
+    }
+
+    public function test_registering_with_subscription_but_no_fees_creates_no_charges(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $user = User::factory()->create(['tenant_id' => $tenant->id]);
+        $this->actingAs($user);
+
+        $package = $this->package($tenant);
+
+        $customer = app(RegistrationService::class)->register([
+            'name' => 'Pelanggan Tanpa Biaya',
+            'address' => 'Jl. Biaya No. 2',
+            'phone_number' => '081377777021',
+            'ppp_package_id' => $package->id,
+        ], null, null, [
+            'ppp_package_id' => $package->id,
+            'scheduled_visit_at' => null,
+        ]);
+
+        $subscription = Subscription::where('customer_id', $customer->id)->firstOrFail();
+        $this->assertSame('loaned', $subscription->device_ownership->value);
+        $this->assertDatabaseMissing('subscription_charges', ['subscription_id' => $subscription->id]);
+        // tax_billable tidak disentuh → default false.
+        $this->assertFalse((bool) $customer->refresh()->tax_billable);
     }
 
     public function test_registering_without_a_referrer_creates_no_commission_row(): void

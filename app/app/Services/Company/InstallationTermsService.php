@@ -23,8 +23,8 @@ class InstallationTermsService
         Dengan menandatangani, saya ({nama_pelanggan}, beralamat di {alamat_pelanggan}) selaku pelanggan menyatakan bahwa:
         1. Data diri dan alamat pemasangan yang tercantum adalah benar, dan saya berhak menyetujui pemasangan di lokasi tersebut.
         2. Pemasangan telah selesai dilakukan teknisi dan layanan berfungsi saat serah terima, termasuk hasil uji kecepatan yang ditunjukkan teknisi.
-        3. Perangkat (modem/ONT dan kabel) yang terpasang adalah milik {nama_perusahaan} dan dipinjamkan selama saya berlangganan. Saya akan menjaganya dan tidak membongkar, memindahkan, atau memperjualbelikannya.
-        4. Saya mengetahui paket layanan {nama_paket}. Biaya pemasangan dan biaya perangkat adalah sesuai yang disepakati pada pendaftaran. Biaya berlangganan adalah Rp {biaya_bulanan} per bulan, dan saya akan membayar tepat waktu sesuai tanggal jatuh tempo pada tagihan.
+        3. {pernyataan_kepemilikan_perangkat}
+        4. Saya mengetahui paket layanan {nama_paket}. Biaya pemasangan: {biaya_instalasi}. Perangkat {status_perangkat}: {biaya_perangkat}. Biaya berlangganan adalah Rp {biaya_bulanan} per bulan, dan saya akan membayar tepat waktu sesuai tanggal jatuh tempo pada tagihan.
         5. Kecepatan pada paket adalah kecepatan maksimal ("hingga") dan dapat dipengaruhi kondisi jaringan, perangkat saya, serta WiFi di dalam rumah.
         6. Saya tidak akan memakai layanan untuk kegiatan yang melanggar hukum, dan tidak membagikan atau menjualnya kepada pihak lain tanpa izin tertulis.
         7. Gangguan layanan saya laporkan melalui Customer Service {nama_perusahaan} di {nomor_cs}, dan akan ditangani sesuai prosedur perusahaan.
@@ -77,10 +77,18 @@ class InstallationTermsService
     public function saveNewVersion(int $tenantId, string $body, ?int $createdBy): InstallationTerms
     {
         return DB::transaction(function () use ($tenantId, $body, $createdBy) {
-            $maxVersion = (int) InstallationTerms::query()
+            // v0.27.1 fix — `lockForUpdate()->max()` ditolak PostgreSQL
+            // ("FOR UPDATE is not allowed with aggregate functions"), kelas
+            // bug yang sama dengan VpnWireguardNasBlock::allocateFor (v0.8.1).
+            // Kunci BARIS versi tertinggi yang nyata (bukan agregat), lalu
+            // hitung max di PHP — portable Postgres + SQLite, tetap mencegah
+            // angka versi kembar dari 2 simpan bersamaan.
+            $maxRow = InstallationTerms::query()
                 ->where('tenant_id', $tenantId)
+                ->orderByDesc('version')
                 ->lockForUpdate()
-                ->max('version');
+                ->first();
+            $maxVersion = (int) ($maxRow?->version ?? 0);
 
             return InstallationTerms::query()->create([
                 'tenant_id' => $tenantId,

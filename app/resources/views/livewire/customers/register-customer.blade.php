@@ -96,6 +96,70 @@
             </div>
         @endif
 
+        <div class="border-t border-gray-200 pt-4 mt-2"
+             x-data="{
+                 ownership: @entangle('deviceOwnership').live,
+                 setupFee: @entangle('setupFee').live,
+                 rent: @entangle('deviceMonthlyRent').live,
+                 purchase: @entangle('devicePurchasePrice').live,
+                 rp(n) { return 'Rp ' + (Number(n) || 0).toLocaleString('id-ID'); }
+             }">
+            <h3 class="text-sm font-semibold text-gray-800 mb-3">Biaya &amp; Perangkat</h3>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="md:col-span-2">
+                    <label class="inline-flex items-center gap-2">
+                        <input type="checkbox" wire:model="taxBillable" class="rounded border-gray-300">
+                        <span class="text-sm font-medium text-gray-700">Tagihkan PPN</span>
+                    </label>
+                    <p class="text-xs text-gray-500 mt-1">PPN mengikuti profil pajak tenant. Default tidak ditagihkan.</p>
+                </div>
+
+                <div>
+                    <label class="block text-sm font-medium text-gray-700">Biaya Instalasi (Rp)</label>
+                    <input type="number" min="0" step="1000" wire:model="setupFee" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm">
+                    <p class="text-xs text-gray-500 mt-1" x-text="rp(setupFee)"></p>
+                    @error('setupFee') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+
+                <div>
+                    <label class="block text-sm font-medium text-gray-700">Status Perangkat</label>
+                    <div class="mt-2 flex gap-4">
+                        <label class="inline-flex items-center gap-2">
+                            <input type="radio" value="loaned" wire:model.live="deviceOwnership" class="border-gray-300">
+                            <span class="text-sm text-gray-700">Dipinjamkan</span>
+                        </label>
+                        <label class="inline-flex items-center gap-2">
+                            <input type="radio" value="purchased" wire:model.live="deviceOwnership" class="border-gray-300">
+                            <span class="text-sm text-gray-700">Dibeli</span>
+                        </label>
+                    </div>
+                    @error('deviceOwnership') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+
+                <div x-show="ownership === 'loaned'">
+                    <label class="block text-sm font-medium text-gray-700">Sewa Perangkat (Rp/bulan)</label>
+                    <input type="number" min="0" step="1000" wire:model="deviceMonthlyRent" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm">
+                    <p class="text-xs text-gray-500 mt-1"><span x-text="rp(rent)"></span> &middot; 0 = gratis (dipinjamkan)</p>
+                    @error('deviceMonthlyRent') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+
+                <div x-show="ownership === 'purchased'">
+                    <label class="block text-sm font-medium text-gray-700">Harga Perangkat (Rp)</label>
+                    <input type="number" min="0" step="1000" wire:model="devicePurchasePrice" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm">
+                    <p class="text-xs text-gray-500 mt-1" x-text="rp(purchase)"></p>
+                    @error('devicePurchasePrice') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+
+                <div class="md:col-span-2">
+                    <label class="inline-flex items-center gap-2">
+                        <input type="checkbox" wire:model="paidInField" class="rounded border-gray-300">
+                        <span class="text-sm text-gray-700">Biaya sekali bayar sudah dibayar di lapangan</span>
+                    </label>
+                    <p class="text-xs text-gray-500 mt-1">Berlaku untuk Biaya Instalasi &amp; Harga Perangkat. Rincian tetap disimpan.</p>
+                </div>
+            </div>
+        </div>
+
         <button type="submit" class="px-4 py-2 bg-primary text-white rounded-md hover:opacity-90">
             Daftarkan Pelanggan
         </button>

@@ -18,9 +18,12 @@ use App\Models\CustomerContact;
 use App\Models\Invoice;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Models\Subscription;
 use App\Models\WhatsappIncomingMessage;
 use App\Models\WhatsappMessageLog;
 use App\Services\Billing\InvoicePdfSendService;
+use App\Services\Billing\SubscriptionFeeException;
+use App\Services\Billing\SubscriptionFeeService;
 use App\Services\CommissionAttributionService;
 use App\Services\Customers\CustomerNotificationOptOutService;
 use App\Services\Network\CpeBindingService;
@@ -124,6 +127,23 @@ class CustomerShow extends Component
 
     public ?string $editCommissionScheme = null;
 
+    // v0.27.1 — kartu "Biaya & Perangkat" (inline edit per LANGGANAN, pola
+    // sama editingProfile/editingCommission). Izin sama dengan edit
+    // "Paket & Referral" (authorize update customer).
+    public bool $editingFees = false;
+
+    public bool $feeTaxBillable = false;
+
+    public float $feeSetupFee = 0;
+
+    public string $feeDeviceOwnership = 'loaned';
+
+    public float $feeDeviceMonthlyRent = 0;
+
+    public float $feeDevicePurchasePrice = 0;
+
+    public bool $feePaidInField = false;
+
     public function mount(Customer $customer): void
     {
         $this->authorize('view', $customer);
@@ -146,6 +166,83 @@ class CustomerShow extends Component
         $this->editPppPackageId = $this->customer->ppp_package_id;
         $this->editReferrerId = $this->customer->referred_by_referrer_id;
         $this->editCommissionScheme = null;
+    }
+
+    /**
+     * v0.27.1 — langganan yang dikelola biayanya di Detail Pelanggan:
+     * utamakan yang Active, jatuh ke terbaru. Null = pelanggan belum punya
+     * langganan (mis. jalur customer-only lama) → kartu tampil read-only
+     * "belum ada langganan".
+     */
+    private function feeSubscription(): ?Subscription
+    {
+        return $this->customer->subscriptions()
+            ->orderByRaw("CASE WHEN status = 'active' THEN 0 ELSE 1 END")
+            ->latest('id')
+            ->first();
+    }
+
+    public function startEditingFees(SubscriptionFeeService $service): void
+    {
+        $this->authorize('update', $this->customer);
+
+        $subscription = $this->feeSubscription();
+        if ($subscription === null) {
+            return;
+        }
+
+        $summary = $service->summary($subscription);
+        $this->feeTaxBillable = $summary['tax_billable'];
+        $this->feeSetupFee = $summary['setup_fee']['amount'];
+        $this->feeDeviceOwnership = $summary['device_ownership'];
+        $this->feeDeviceMonthlyRent = $summary['device_monthly_rent'];
+        $this->feeDevicePurchasePrice = $summary['device_purchase']['amount'];
+        $this->feePaidInField = false;
+        $this->editingFees = true;
+    }
+
+    public function cancelEditingFees(): void
+    {
+        $this->editingFees = false;
+        $this->resetErrorBag(['feeSetupFee', 'feeDeviceOwnership', 'feeDeviceMonthlyRent', 'feeDevicePurchasePrice']);
+    }
+
+    public function updateFees(SubscriptionFeeService $service): void
+    {
+        $this->authorize('update', $this->customer);
+
+        $subscription = $this->feeSubscription();
+        if ($subscription === null) {
+            $this->addError('feeSetupFee', 'Pelanggan ini belum punya langganan.');
+
+            return;
+        }
+
+        $this->validate([
+            'feeSetupFee' => ['numeric', 'min:0'],
+            'feeDeviceOwnership' => ['required', Rule::in(['loaned', 'purchased'])],
+            'feeDeviceMonthlyRent' => ['numeric', 'min:0'],
+            'feeDevicePurchasePrice' => ['numeric', 'min:0'],
+        ]);
+
+        try {
+            $service->apply($subscription, [
+                'tax_billable' => $this->feeTaxBillable,
+                'setup_fee' => $this->feeSetupFee,
+                'device_ownership' => $this->feeDeviceOwnership,
+                'device_monthly_rent' => $this->feeDeviceMonthlyRent,
+                'device_purchase_price' => $this->feeDevicePurchasePrice,
+                'paid_in_field' => $this->feePaidInField,
+            ], auth()->id());
+        } catch (SubscriptionFeeException $e) {
+            $this->addError('feeSetupFee', $e->getMessage());
+
+            return;
+        }
+
+        $this->customer->refresh();
+        $this->editingFees = false;
+        session()->flash('status', 'Biaya & Perangkat diperbarui.');
     }
 
     public function startEditingCommission(): void
@@ -661,9 +758,14 @@ class CustomerShow extends Component
         return $markers;
     }
 
-    public function render(RadiusCredentialService $radiusCredential)
+    public function render(RadiusCredentialService $radiusCredential, SubscriptionFeeService $feeService)
     {
         $this->customer->refresh();
+
+        // v0.27.1 — ringkasan "Biaya & Perangkat" langganan pelanggan (null =
+        // belum ada langganan).
+        $feeSubscription = $this->feeSubscription();
+        $feeSummary = $feeSubscription !== null ? $feeService->summary($feeSubscription) : null;
 
         $availableTransitions = collect(CustomerStatus::cases())
             ->filter(fn (CustomerStatus $status) => $this->customer->status->canTransitionTo($status))
@@ -700,6 +802,8 @@ class CustomerShow extends Component
             'availableTransitions' => $availableTransitions,
             'accessLevels' => ContactAccessLevel::cases(),
             'canManage' => auth()->user()->can('update', $this->customer),
+            'feeSummary' => $feeSummary,
+            'hasFeeSubscription' => $feeSubscription !== null,
             // v0.28.1 (T1) — riwayat opt-out/opt-in ringkas (append-only).
             'optOutLogs' => $this->customer->optOutLogs()->with('user')->limit(10)->get(),
             'cpeDevice' => $this->customer->cpeDevices()->first(),

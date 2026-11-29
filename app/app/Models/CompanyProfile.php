@@ -37,6 +37,10 @@ class CompanyProfile extends Model
         'pay_manual_transfer_enabled',
         'pay_gateway_enabled',
         'pay_agent_enabled',
+        // v0.27.1 — biaya default pengisi awal form pelanggan baru per tenant.
+        'default_setup_fee',
+        'default_device_monthly_rent',
+        'default_device_purchase_price',
     ];
 
     protected function casts(): array
@@ -45,6 +49,9 @@ class CompanyProfile extends Model
             'pay_manual_transfer_enabled' => 'boolean',
             'pay_gateway_enabled' => 'boolean',
             'pay_agent_enabled' => 'boolean',
+            'default_setup_fee' => 'decimal:2',
+            'default_device_monthly_rent' => 'decimal:2',
+            'default_device_purchase_price' => 'decimal:2',
         ];
     }
 

@@ -31,6 +31,36 @@ class CompanyProfileSettingsLivewireTest extends TestCase
         return $admin;
     }
 
+    public function test_saving_persists_default_customer_fees(): void
+    {
+        $admin = $this->admin();
+
+        Livewire::actingAs($admin)
+            ->test(CompanyProfileSettings::class)
+            ->set('legalName', 'PT Default Biaya')
+            ->set('defaultSetupFee', 150000)
+            ->set('defaultDeviceMonthlyRent', 25000)
+            ->set('defaultDevicePurchasePrice', 350000)
+            ->call('save')
+            ->assertHasNoErrors();
+
+        $profile = CompanyProfile::where('tenant_id', $admin->tenant_id)->first();
+        $this->assertSame('150000.00', $profile->default_setup_fee);
+        $this->assertSame('25000.00', $profile->default_device_monthly_rent);
+        $this->assertSame('350000.00', $profile->default_device_purchase_price);
+    }
+
+    public function test_negative_default_fee_is_rejected(): void
+    {
+        $admin = $this->admin();
+
+        Livewire::actingAs($admin)
+            ->test(CompanyProfileSettings::class)
+            ->set('defaultSetupFee', -1)
+            ->call('save')
+            ->assertHasErrors('defaultSetupFee');
+    }
+
     public function test_non_admin_cannot_mount(): void
     {
         $user = User::factory()->create();

@@ -6,6 +6,7 @@ use App\Models\CommissionRate;
 use App\Models\Customer;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Services\Billing\SubscriptionFeeService;
 use App\Services\RegistrationService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Validation\Rule;
@@ -62,7 +63,20 @@ class RegisterCustomer extends Component
     /** 'recurring' / 'limited_count' — hanya relevan kalau field skema muncul (lihat schemeState()). */
     public ?string $commissionScheme = null;
 
-    public function mount(): void
+    // v0.27.1 — "Biaya & Perangkat". Nilai awal dari default tenant (mount).
+    public bool $taxBillable = false;
+
+    public float $setupFee = 0;
+
+    public string $deviceOwnership = 'loaned';
+
+    public float $deviceMonthlyRent = 0;
+
+    public float $devicePurchasePrice = 0;
+
+    public bool $paidInField = false;
+
+    public function mount(SubscriptionFeeService $feeService): void
     {
         $this->authorize('register-customer');
 
@@ -71,6 +85,11 @@ class RegisterCustomer extends Component
         if ($this->linkedReferrer) {
             $this->selectedReferrerId = $this->linkedReferrer->id;
         }
+
+        $defaults = $feeService->defaults(auth()->user()->tenant_id);
+        $this->setupFee = $defaults['setup_fee'];
+        $this->deviceMonthlyRent = $defaults['device_monthly_rent'];
+        $this->devicePurchasePrice = $defaults['device_purchase_price'];
     }
 
     public function updatedPppPackageId(): void
@@ -150,6 +169,16 @@ class RegisterCustomer extends Component
 
         $scheme = $this->resolveScheme();
 
+        // v0.27.1 — "Biaya & Perangkat". Angka >= 0; status perangkat
+        // loaned/purchased. Divalidasi di sini; penegakan ulang + sinkron
+        // subscription_charges di SubscriptionFeeService.
+        $this->validate([
+            'setupFee' => ['numeric', 'min:0'],
+            'deviceOwnership' => ['required', Rule::in(['loaned', 'purchased'])],
+            'deviceMonthlyRent' => ['numeric', 'min:0'],
+            'devicePurchasePrice' => ['numeric', 'min:0'],
+        ]);
+
         $customer = $service->register([
             'name' => $data['name'],
             'phone_number' => $data['phone_number'],
@@ -161,6 +190,13 @@ class RegisterCustomer extends Component
         ], $referrer, $scheme, [
             'ppp_package_id' => $this->ppp_package_id,
             'scheduled_visit_at' => $this->scheduledVisitAt,
+        ], [
+            'tax_billable' => $this->taxBillable,
+            'setup_fee' => $this->setupFee,
+            'device_ownership' => $this->deviceOwnership,
+            'device_monthly_rent' => $this->deviceMonthlyRent,
+            'device_purchase_price' => $this->devicePurchasePrice,
+            'paid_in_field' => $this->paidInField,
         ]);
 
         session()->flash('status', "Pelanggan {$customer->name} berhasil diregistrasi.");

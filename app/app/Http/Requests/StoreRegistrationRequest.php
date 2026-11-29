@@ -54,6 +54,15 @@ class StoreRegistrationRequest extends FormRequest
             // Hanya dipakai kalau referrer + paket dipilih & rate-nya punya
             // skema itu — kalau tidak, diabaikan (amount tetap NULL).
             'scheme' => ['nullable', Rule::in(['recurring', 'limited_count'])],
+            // v0.27.1 — "Biaya & Perangkat" (opsional). Hanya diterapkan kalau
+            // ppp_package_id dikirim (biaya per LANGGANAN). Tidak dikirim →
+            // default tenant (lihat RegistrationController).
+            'tax_billable' => ['nullable', 'boolean'],
+            'setup_fee' => ['nullable', 'numeric', 'min:0'],
+            'device_ownership' => ['nullable', Rule::in(['loaned', 'purchased'])],
+            'device_monthly_rent' => ['nullable', 'numeric', 'min:0'],
+            'device_purchase_price' => ['nullable', 'numeric', 'min:0'],
+            'paid_in_field' => ['nullable', 'boolean'],
         ];
     }
 

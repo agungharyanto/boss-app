@@ -7,8 +7,10 @@ use App\Models\Customer;
 use App\Models\InstallationTerms;
 use App\Models\PppPackage;
 use App\Models\Reseller;
+use App\Models\Subscription;
 use App\Models\Tenant;
 use App\Models\WorkOrder;
+use App\Services\Billing\SubscriptionFeeService;
 use App\Services\Company\InstallationTermsService;
 use App\Services\Company\TermsRenderer;
 use App\Services\Installation\WorkOrderCloseService;
@@ -65,6 +67,48 @@ class WorkOrderCloseTermsWiringTest extends TestCase
         $this->assertStringContainsString('HomeFixed 10 Mbps', $rendered['text']);
         $this->assertStringContainsString('Budi Santoso', $rendered['text']);
         // Tidak boleh ada placeholder {..} mentah yang lolos ke snapshot.
+        $this->assertDoesNotMatchRegularExpression('/\{[a-zA-Z0-9_]+\}/', $rendered['text']);
+    }
+
+    public function test_loaned_subscription_renders_loaned_ownership_and_free_device(): void
+    {
+        $wo = WorkOrder::factory()->create();
+        CompanyProfile::create(['tenant_id' => $wo->tenant_id, 'legal_name' => 'PT Pinjam', 'cs_whatsapp' => '0812']);
+        $pkg = PppPackage::factory()->create(['name' => 'Paket A', 'sell_price' => 150000]);
+        Customer::withoutGlobalScopes()->whereKey($wo->customer_id)->update([
+            'name' => 'Agus', 'address' => 'Jl. A', 'ppp_package_id' => $pkg->id, 'reseller_id' => null,
+        ]);
+
+        // Langganan WO default loaned, sewa 0, tanpa charge → Gratis.
+        $rendered = $this->service()->renderedTerms($wo->fresh());
+
+        $this->assertStringContainsString('milik PT Pinjam dan dipinjamkan', $rendered['text']);
+        $this->assertStringContainsString('Biaya pemasangan: Gratis', $rendered['text']);
+        $this->assertStringContainsString('Perangkat Dipinjamkan: Gratis (dipinjamkan)', $rendered['text']);
+        $this->assertDoesNotMatchRegularExpression('/\{[a-zA-Z0-9_]+\}/', $rendered['text']);
+    }
+
+    public function test_purchased_subscription_renders_purchased_ownership_and_device_price(): void
+    {
+        $wo = WorkOrder::factory()->create();
+        CompanyProfile::create(['tenant_id' => $wo->tenant_id, 'legal_name' => 'PT Beli', 'cs_whatsapp' => '0812']);
+        $pkg = PppPackage::factory()->create(['name' => 'Paket B', 'sell_price' => 150000]);
+        Customer::withoutGlobalScopes()->whereKey($wo->customer_id)->update([
+            'name' => 'Budi', 'address' => 'Jl. B', 'ppp_package_id' => $pkg->id, 'reseller_id' => null,
+        ]);
+
+        $subscription = Subscription::withoutGlobalScopes()->findOrFail($wo->subscription_id);
+        app(SubscriptionFeeService::class)->apply($subscription, [
+            'setup_fee' => 150000,
+            'device_ownership' => 'purchased',
+            'device_purchase_price' => 350000,
+        ]);
+
+        $rendered = $this->service()->renderedTerms($wo->fresh());
+
+        $this->assertStringContainsString('telah saya beli dan menjadi milik saya', $rendered['text']);
+        $this->assertStringContainsString('Biaya pemasangan: Rp 150.000', $rendered['text']);
+        $this->assertStringContainsString('Perangkat Dibeli: Rp 350.000 (pembelian)', $rendered['text']);
         $this->assertDoesNotMatchRegularExpression('/\{[a-zA-Z0-9_]+\}/', $rendered['text']);
     }
 

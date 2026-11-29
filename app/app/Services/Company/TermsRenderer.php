@@ -35,6 +35,14 @@ class TermsRenderer
         'nama_paket',
         'biaya_bulanan',
         'tanggal',
+        // v0.27.1 — biaya & kepemilikan perangkat (diisi SubscriptionFeeService
+        // ::termsContext lewat pemanggil; {pernyataan_kepemilikan_perangkat}
+        // sudah memuat nama perusahaan yang ter-resolve, bukan placeholder
+        // bersarang).
+        'biaya_instalasi',
+        'status_perangkat',
+        'biaya_perangkat',
+        'pernyataan_kepemilikan_perangkat',
     ];
 
     /**
@@ -93,6 +101,10 @@ class TermsRenderer
             'nama_paket' => 'HomeFixed 10 Mbps',
             'biaya_bulanan' => '150.000',
             'tanggal' => now()->translatedFormat('d F Y'),
+            'biaya_instalasi' => 'Rp 150.000',
+            'status_perangkat' => 'Dipinjamkan',
+            'biaya_perangkat' => 'Gratis (dipinjamkan)',
+            'pernyataan_kepemilikan_perangkat' => 'Perangkat (modem/ONT dan kabel) yang terpasang adalah milik PT Contoh Jaringan Nusantara dan dipinjamkan selama saya berlangganan. Saya akan menjaganya dan tidak membongkar, memindahkan, atau memperjualbelikannya.',
         ];
     }
 }

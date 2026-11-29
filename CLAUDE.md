@@ -10425,6 +10425,46 @@ keputusan**. Tercemar data uji yang DIKETAHUI: baris `payments` id=2 (invoice ny
 `INV/DIRECT/2026/10/000165`, pelanggan Sri Rohmah) keliru Lunas saat uji v0.13.5.5 — JANGAN dipulihkan
 satuan, cukup masuk daftar reset.
 
+## Biaya Instalasi/Perangkat — data + input + S&K dinamis (v0.27.1 — SELESAI, merged `develop`→`main`, tag `v0.27.1`)
+
+Sub-versi pertama cluster v0.27.0. **INVOICE belum menampilkan biaya ini — itu v0.27.2** (baris biaya di
+invoice + kuitansi + terbilang Indonesia); **v0.27.3** = penutupan regresi penuh PostgreSQL. Pelanggan
+eksisting (527) TIDAK ditagih: cukup default kolom (loaned, sewa 0), tanpa `subscription_charges`.
+
+**Model data (3 migrasi aditif, batch 113):**
+- `subscriptions.device_ownership` (`App\Enums\DeviceOwnership`: `loaned`/`purchased`, default `loaned`) +
+  `subscriptions.device_monthly_rent` (decimal). "Dibeli" (`purchased`) → sewa dipaksa 0.
+- Tabel `subscription_charges` (anak billing, **`BelongsToTenant`**): `subscription_id` + `type`
+  (`App\Enums\SubscriptionChargeType`: `setup_fee`/`device_purchase`) + `amount` + `status`
+  (`App\Enums\SubscriptionChargeStatus`: `pending`/`settled_externally`/`billed`/`cancelled`) — **unik
+  `(subscription_id, type)`**. Status default TERTUNDA; charge `billed` jadi read-only; nominal diubah ke 0
+  → charge `cancelled` (bukan dihapus).
+- `company_profiles.default_setup_fee`/`default_device_monthly_rent`/`default_device_purchase_price` —
+  nilai awal form registrasi, disetel di Pengaturan Perusahaan ("Biaya Default Pelanggan Baru").
+
+**`App\Services\Billing\SubscriptionFeeService` (BOSS-006, satu-satunya penulis charges):** `apply()`
+(set `tax_billable`+ownership+sewa, lalu sinkron `subscription_charges`; dibeli→sewa 0; charge `billed`
+read-only; nominal 0→`cancelled`), `summary()`, `termsContext()` (umpan variabel S&K), `defaults()`,
+`saveDefaults()`. Input lewat Form Registrasi (`RegisterCustomer`, param `$fees` ke
+`RegistrationService::register` dalam transaksi nested), Detail Pelanggan kartu "Biaya & Perangkat"
+(`CustomerShow`, izin update customer), dan API registrasi (field biaya opsional, satu-pintu+fees saat
+`ppp_package_id` ada = paritas form; tanpa paket = pelanggan saja).
+
+**4 variabel S&K baru** (`TermsRenderer` whitelist): `{biaya_instalasi}`, `{status_perangkat}`,
+`{biaya_perangkat}`, `{pernyataan_kepemilikan_perangkat}`. `DEFAULT_V1_BODY` pasal 3 (pernyataan
+kepemilikan perangkat) + pasal 4 (biaya instalasi/perangkat). `WorkOrderCloseService::buildTermsContext`
+mengisi variabel baru ini dari langganan WO sebagai SNAPSHOT (lihat v0.13.4.3.1 untuk alur render/snapshot
+tutup WO).
+
+**GOTCHA — `lockForUpdate()->max()` ditolak PostgreSQL** (fix commit `9fa8d5c`):
+`InstallationTermsService::saveNewVersion` (v0.19.1) dulu `->lockForUpdate()->max('version')` →
+`SQLSTATE[0A000] FOR UPDATE is not allowed with aggregate functions` — **kelas bug sama dengan
+`VpnWireguardNasBlock::allocateFor` (v0.8.1)** dan gotcha `whereDate` SQLite↔Postgres: **test suite SQLite
+TIDAK mereproduksi** (SQLite tak menegakkan larangan itu). Fix: kunci BARIS versi tertinggi yang nyata
+(`orderByDesc('version')->lockForUpdate()->first()`), lalu hitung `max+1` di PHP — portable Postgres +
+SQLite, tetap mencegah angka versi kembar dari 2 simpan bersamaan. Pola ini WAJIB untuk setiap
+"lock lalu max/agregat" baru di codebase ini.
+
 ## Architecture
 
 **Containers** (`docker-compose.yml`): `boss-nginx` (reverse proxy, port 80/443) → `boss-app` (PHP-FPM,

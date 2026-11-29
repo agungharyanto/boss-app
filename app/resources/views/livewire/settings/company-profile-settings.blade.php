@@ -154,6 +154,32 @@
             </div>
         </div>
 
+        {{-- Biaya Default Pelanggan Baru (v0.27.1) --}}
+        <div class="space-y-4 p-4 rounded-md border border-gray-200 bg-white">
+            <h2 class="text-lg font-medium text-gray-800">Biaya Default Pelanggan Baru</h2>
+            <p class="text-sm text-gray-500">Nilai pengisi awal form registrasi pelanggan baru. Setelah tersimpan di langganan, tidak terhubung lagi dengan nilai ini.</p>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Biaya Instalasi (Rp)</label>
+                    <input type="number" min="0" step="1000" wire:model="defaultSetupFee"
+                        class="block w-full rounded-md border-gray-300 shadow-sm">
+                    @error('defaultSetupFee') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Sewa Perangkat (Rp/bulan)</label>
+                    <input type="number" min="0" step="1000" wire:model="defaultDeviceMonthlyRent"
+                        class="block w-full rounded-md border-gray-300 shadow-sm">
+                    @error('defaultDeviceMonthlyRent') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-gray-700 mb-1">Harga Perangkat (Rp)</label>
+                    <input type="number" min="0" step="1000" wire:model="defaultDevicePurchasePrice"
+                        class="block w-full rounded-md border-gray-300 shadow-sm">
+                    @error('defaultDevicePurchasePrice') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+                </div>
+            </div>
+        </div>
+
         <div class="flex items-center gap-3">
             <button type="submit"
                 class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700">

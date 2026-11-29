@@ -10465,6 +10465,56 @@ TIDAK mereproduksi** (SQLite tak menegakkan larangan itu). Fix: kunci BARIS vers
 SQLite, tetap mencegah angka versi kembar dari 2 simpan bersamaan. Pola ini WAJIB untuk setiap
 "lock lalu max/agregat" baru di codebase ini.
 
+## Baris Biaya di Invoice/Kuitansi + Terbilang (v0.27.2 — SELESAI, merged `develop`→`main`, tag `v0.27.2`)
+
+Sub-versi kedua cluster v0.27.0 — biaya v0.27.1 (sewa/instalasi/perangkat) kini MUNCUL di invoice +
+kuitansi. **Pelanggan eksisting (loaned, sewa 0, tanpa charges) → tetap 1 baris, total sama** (dijaga test
++ dibuktikan smoke PostgreSQL: 0 subscription Active tenant 1 yang mendapat baris tambahan).
+
+**Alur baris biaya — `InvoiceService::generateForPeriod(..., bool $includeSubscriptionExtras = true)`:**
+setelah baris paket (base = `overrideAmount ?? monthly_amount`), bila extras aktif:
+- (a) **Biaya Sewa Perangkat** — `device_ownership=loaned` & `device_monthly_rent>0` → 1 baris di SETIAP
+  invoice periode (tagihan berulang).
+- (b) **Charges `pending`** (`subscription_charges`) → satu line item per charge (`type->label()` = "Biaya
+  Instalasi"/"Pembelian Perangkat"), lalu charge di-set `billed` + `invoice_id` + `billed_at` (sekali saja;
+  invoice periode berikutnya tak menariknya lagi).
+- (c) **Charges `settled_externally`** (belum ber-`invoice_id`) → **TIDAK** jadi line item & **TIDAK** masuk
+  subtotal/pajak; hanya ditautkan `invoice_id` = invoice ini → tampil sebagai info "Sudah dibayar di
+  lapangan (tidak termasuk total)" sekali.
+- **Base pajak = jumlah SEMUA line item** (paket + sewa + charges pending), lalu `TaxCalculationService::
+  calculateForAmount(base)` (kontrak tax v0.3.3 tak diubah). Baris charges dikunci `lockForUpdate` **TANPA
+  agregat** (pelajaran v0.27.1) di bawah transaksi yang sama → tak tertagih dua kali saat generate konkuren.
+- **`cancel()`** (satu-satunya jalur void; tak ada hard-delete invoice) melepas charges tertaut dalam
+  transaksi yang sama: `billed` → `pending` (invoice_id/billed_at null, bisa ditagih ulang),
+  `settled_externally` → invoice_id null (status tetap).
+
+**Tabel pemanggil `generateForPeriod` (`includeSubscriptionExtras`):**
+| Pemanggil | nilai | alasan |
+|---|---|---|
+| `GenerateDueInvoices` (cron) | `true` (default) | tagihan rutin — tempat sewa+charges tiap periode |
+| `generateNextForSubscription` (API generate + `SubscriptionIndex`) | `true` (default) | tagihan normal |
+| `RenewalInvoiceService` (Perpanjang) | **`false`** | `overrideAmount=sell_price`=total penuh; subscription "Perpanjangan Manual" tersembunyi (tanpa sewa/charges). **Backlog: Perpanjang belum menambah sewa/charges.** |
+| `PppoeVlan10MigrationService` (migrasi) | **`false`** | `overrideAmount` sudah total penuh dari sistem lama |
+
+**Tampilan** — partial bersama `billing/partials/invoice-items-totals.blade.php` (dipakai invoice PDF +
+kuitansi + browser-print): baris **"Terbilang: …"** di bawah Total + blok info **"Sudah dibayar di
+lapangan"** (dari `Invoice::subscriptionCharges` yang `settled_externally`). `Invoice::subscriptionCharges`
+(HasMany via `invoice_id`) di-eager-load di `InvoicePdfService` (render + renderReceipt) dan
+`InvoicePrintController`.
+
+**`App\Support\Terbilang::rupiah(string|float|int)`** — terbilang Rupiah Title Case + " Rupiah" (sampai
+triliun; sen>0 → "… Rupiah <n> Sen", format DIPILIH tanpa "Koma"). Helper lokal, **tanpa paket pihak
+ketiga** — `Number::spell` locale `id` keluar bahasa Inggris di ICU environment ini. Class baru di PSR-4
+`App\` → autoload otomatis (rilis tetap jalankan `composer dump-autoload`).
+
+**`{biaya_perangkat}` loaned sewa 0 → "Gratis"** (bukan "Gratis (dipinjamkan)") di
+`SubscriptionFeeService::termsContext` + `TermsRenderer::sampleContext`; varian lain tetap.
+
+**Catatan: tenant 1 belum punya `tax_components` → PPN selalu 0.** Jalur `applyTax` tetap berjalan
+(`generateForPeriod` default `applyTax=true`; `RenewalInvoiceService` kirim `applyTax=(bool)tax_billable`),
+tetapi `calculateForAmount` menghasilkan 0 komponen → tax 0. Bukan karena dilewati — memang belum ada
+komponen pajak dikonfigurasi. DB test = SQLite :memory: (tidak ada DB test PostgreSQL terpisah — **backlog**).
+
 ## Architecture
 
 **Containers** (`docker-compose.yml`): `boss-nginx` (reverse proxy, port 80/443) → `boss-app` (PHP-FPM,

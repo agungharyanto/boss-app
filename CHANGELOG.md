@@ -3,6 +3,29 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.27.3 — Penutupan cluster v0.27.0 (Biaya Instalasi/Perangkat)
+
+Menutup cluster v0.27.0 (v0.27.1 data/input/S&K + v0.27.2 baris biaya/kuitansi/terbilang). Tanpa perubahan
+kode produksi — hanya regresi penuh, smoke PostgreSQL live, penyesuaian 1 test, dan docs.
+
+- **Regresi penuh (metode standar, seperti v0.28.6):** `docker compose run boss-app` + `vendor/bin/phpunit
+  -d memory_limit=512M` (menjangkau `radius_db` + volume `vpn_pki` + tz Asia/Jakarta; boss_db test = SQLite
+  :memory:, tidak ada DB test PostgreSQL). Hasil: **2900 test / 8977 asersi, 0 gagal** (11 deprecation
+  non-gagal).
+- **1 test disesuaikan (dampak cluster, bukan pra-ada):** `WorkOrderCloseTermsWiringTest::
+  test_loaned_subscription_renders_loaned_ownership_and_free_device` masih meng-assert "Perangkat
+  Dipinjamkan: Gratis (dipinjamkan)" — nilai pra-v0.27.2. v0.27.2 (keputusan 8) mengubah `{biaya_perangkat}`
+  loaned sewa 0 menjadi "Gratis", jadi assertion diperbarui ke "Gratis". (Di main 5cca848/v0.27.1 test ini
+  lolos karena belum ada perubahan tsb — kegagalan murni disebabkan cluster, bukan pra-ada.)
+- **Smoke PostgreSQL live (read-only / transaksi ROLLBACK, nol WA):** (a) 527 subscription Active tenant 1
+  → **0** yang akan mendapat baris tambahan (sewa>0 atau charge pending) pada generate berikutnya —
+  pelanggan eksisting tidak ditagih; (b) 1 pelanggan TEST + subscription Cancelled + fee (sewa 25k +
+  instalasi 150k pending) → `generateForPeriod` = 3 baris / 275k → `cancel()` mengembalikan charge ke
+  `pending` (invoice_id/billed_at null), invoice `cancelled` → ROLLBACK, nol residual; (c) render S&K v2
+  pelanggan eksisting (cust 503, loaned sewa 0) → `status_perangkat=Dipinjamkan`, `biaya_perangkat=Gratis`,
+  pasal 3/4 benar.
+- Docs: ROADMAP v0.27.0 → Done (.1/.2/.3); CLAUDE.md section "v0.27.0 Cluster Closure".
+
 ## v0.27.2 — Baris biaya di invoice/kuitansi + terbilang
 
 Sub-versi kedua cluster v0.27.0. Invoice/kuitansi kini menampilkan baris biaya sewa/instalasi/perangkat +

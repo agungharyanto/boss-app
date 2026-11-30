@@ -84,7 +84,8 @@ class WorkOrderCloseTermsWiringTest extends TestCase
 
         $this->assertStringContainsString('milik PT Pinjam dan dipinjamkan', $rendered['text']);
         $this->assertStringContainsString('Biaya pemasangan: Gratis', $rendered['text']);
-        $this->assertStringContainsString('Perangkat Dipinjamkan: Gratis (dipinjamkan)', $rendered['text']);
+        // v0.27.2 (keputusan 8) — loaned sewa 0 → "Gratis" (bukan "Gratis (dipinjamkan)").
+        $this->assertStringContainsString('Perangkat Dipinjamkan: Gratis', $rendered['text']);
         $this->assertDoesNotMatchRegularExpression('/\{[a-zA-Z0-9_]+\}/', $rendered['text']);
     }
 

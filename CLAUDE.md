@@ -10515,6 +10515,45 @@ ketiga** — `Number::spell` locale `id` keluar bahasa Inggris di ICU environmen
 tetapi `calculateForAmount` menghasilkan 0 komponen → tax 0. Bukan karena dilewati — memang belum ada
 komponen pajak dikonfigurasi. DB test = SQLite :memory: (tidak ada DB test PostgreSQL terpisah — **backlog**).
 
+## v0.27.0 Cluster Closure — Biaya Instalasi/Perangkat (penutupan v0.27.3, 2026-11-29)
+
+Cluster v0.27.0 **CLOSED 2026-11-29** (penutupan dilabeli **v0.27.3**, pola v0.13.7/v0.23.9/v0.28.6).
+
+**Model data:** `subscriptions.device_ownership` (`loaned`/`purchased`, default loaned) + `device_monthly_rent`;
+tabel `subscription_charges` (`setup_fee`/`device_purchase`; status `pending`/`billed`/`settled_externally`/
+`cancelled`; unik `(subscription_id,type)`; `invoice_id`/`billed_at`; anak billing `BelongsToTenant`);
+`company_profiles.default_setup_fee`/`default_device_monthly_rent`/`default_device_purchase_price`.
+`SubscriptionFeeService` satu-satunya penulis charges + sumber variabel S&K. S&K `installation_terms` naik ke
+v2 (pasal 3 kepemilikan + pasal 4 biaya) dengan 4 variabel `{biaya_instalasi}{status_perangkat}
+{biaya_perangkat}{pernyataan_kepemilikan_perangkat}`.
+
+**Alur tagihan (v0.27.2):** `InvoiceService::generateForPeriod(..., $includeSubscriptionExtras=true)` menambah
+baris sewa (loaned & rent>0, tiap periode) + satu baris per charge `pending` (→`billed`) + menautkan charge
+`settled_externally` sebagai info "sudah dibayar di lapangan" (bukan line/total); base pajak = jumlah semua
+line item; charges dikunci `lockForUpdate` tanpa agregat. `cancel()` melepas charges (billed→pending,
+settled→invoice_id null). Pemanggil: cron + `generateNextForSubscription` = true; `RenewalInvoiceService` +
+`PppoeVlan10MigrationService` = false. Invoice/kuitansi PDF: baris "Terbilang" (`App\Support\Terbilang`) +
+blok info; `{biaya_perangkat}` loaned sewa 0 → "Gratis". Detail per sub-versi: section v0.27.1 + v0.27.2 di atas.
+
+**Hasil regresi penutupan (metode standar):** **2900 test / 8977 asersi, 0 gagal** (11 deprecation non-gagal;
+boss_db SQLite :memory:, menjangkau radius_db + vpn_pki + tz Jakarta). **Smoke PostgreSQL live** (read-only/
+rollback, nol WA): 527 subs Active tenant 1 → 0 dapat baris tambahan; generate→cancel rollback nol residual;
+S&K v2 cust 503 Dipinjamkan/Gratis benar.
+
+**1 test disesuaikan saat penutupan (dampak cluster, bukan pra-ada):** `WorkOrderCloseTermsWiringTest`
+meng-assert "Gratis (dipinjamkan)" (nilai pra-v0.27.2) → diperbarui ke "Gratis" (keputusan 8 v0.27.2). Nol
+kegagalan pra-ada lain.
+
+**Backlog cluster:** Prorata; Promo + durasi; Diskon 1x; Fee Seller; log audit perubahan biaya; status
+perangkat per unit (Gudang); backfill SetupFee/DeviceFee dari MixRadius; **Perpanjangan manual
+(`RenewalInvoiceService`) belum menambah sewa/charges** (`includeSubscriptionExtras=false`); **Database test
+PostgreSQL terpisah untuk phpunit** (saat ini SQLite :memory:, split driver Postgres↔SQLite tak teruji
+otomatis); retensi LibreNMS (`syslog`/RRD); **wireguard/librenms json-log masih tanpa batas** (dibiarkan
+sampai migrasi server — lihat task bersih-bersih /var).
+
+**Catatan go-live (tetap):** target awal 2027; data keuangan di-RESET sebelum go-live; sampai itu laporan
+Payment Reconciliation/dashboard memuat data uji dan tidak untuk keputusan.
+
 ## Architecture
 
 **Containers** (`docker-compose.yml`): `boss-nginx` (reverse proxy, port 80/443) → `boss-app` (PHP-FPM,

@@ -178,6 +178,21 @@ return [
         // idiom already used for peers/addresses.
         'routes_dir' => env('VPN_ROUTES_DIR', '/vpn-wg-data/routes'),
 
+        // v0.10.1 PRASYARAT INFRA (B) — sibling directory to
+        // wg_peers_dir/wg_addresses_dir/routes_dir, same shared vpn_wg_data
+        // volume. App\Console\Commands\VpnSyncRouteFragments writes one file
+        // per NAS that owns a management subnet (mgmt/nas-{id}.conf,
+        // "<subnet> <role> <gateway_ip>" per line, role tr069|olt);
+        // docker/wireguard/entrypoint.sh's reconcile loop reads these and
+        // installs the per-NAS reverse-routing route + SNAT (--to-source
+        // the OWNING NAS's own /30 gateway) + FORWARD accepts on all 3
+        // nodes. Replaces the old single-global TR069_MANAGEMENT_SUBNET/
+        // OLT_MANAGEMENT_SUBNET/WG_NAS_GATEWAY_IP env-driven blocks, which
+        // could only ever describe ONE NAS system-wide — the exact gap that
+        // left ro-hotspot's 10.1.0.0/20 SNAT'd to test-x86's hub .1 after
+        // the subnet moved NAS. See CLAUDE.md's "VPN multi-NAS" section.
+        'wg_mgmt_dir' => env('VPN_WG_MGMT_DIR', '/vpn-wg-data/mgmt'),
+
         // Port -> internal boss-network IP for the 3 WireGuard pool nodes,
         // keyed by the SAME listen port RouterOS reports as a NAS's own
         // `current-endpoint-port` (also vpn_servers.port DB-side — this is

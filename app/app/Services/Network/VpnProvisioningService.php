@@ -354,64 +354,28 @@ class VpnProvisioningService
             File::makeDirectory($peersDir, 0777, true);
         }
 
-        // v0.7.3 — AllowedIPs is WireGuard's own cryptokey-routing filter
-        // (enforced before iptables ever runs), not just an access-list
-        // convenience: a destination outside this list is silently
-        // undeliverable through this peer, no matter what the firewall
-        // says. Widening it to the NAS's own tr069_management_subnet (when
-        // set — see CLAUDE.md "GenieACS Vendor Parameter Mapping"'s
-        // Connection Request investigation for how this was confirmed to
-        // be the actual blocker, not a dead tunnel) is what lets
-        // GenieACS's Connection Request reach CPE behind this NAS at all.
-        // WireGuard automatically installs the matching kernel route for
-        // any range added here — no manual `ip route add` needed.
+        // AllowedIPs is WireGuard's own cryptokey-routing filter (enforced
+        // before iptables ever runs), not just an access-list convenience:
+        // a destination outside this list is silently undeliverable through
+        // this peer, no matter what the firewall says. Beyond the account's
+        // own /32, it's widened to every management subnet the NAS owns
+        // (tr069_management_subnet, plus the OLT subnet when the NAS has a
+        // registered OltDevice) — see Nas::wireguardManagementSubnets() for
+        // the single DB-driven source of truth, and CLAUDE.md's "OLT
+        // AllowedIPs Conflict" (v0.14.x) for why the OLT widening is gated
+        // on oltDevices()->exists() rather than applied unconditionally.
+        //
+        // v0.10.1 PRASYARAT INFRA (B) — this is only the INITIAL value at
+        // provision time. VpnSyncRouteFragments rewrites this same fragment
+        // every minute from the NAS's current columns, so a management
+        // subnet reassigned to a different NAS (e.g. 10.1.0.0/20 moving from
+        // test-x86 to ro-hotspot) follows its owning NAS without needing a
+        // revoke-and-regenerate — and with cross-NAS overlap validation this
+        // single-account write can't perform.
         $allowedIps = "{$account->internal_ip}/32";
 
-        if ($account->nas->tr069_management_subnet !== null) {
-            $allowedIps .= ', '.$account->nas->tr069_management_subnet;
-        }
-
-        // v0.8.1 — same widening for LibreNMS OLT SNMP polling. Real bug
-        // found and fixed the same day this was added: docker/wireguard/
-        // entrypoint.sh's OLT block added an explicit `ip route` +
-        // iptables rules, but NEVER touched AllowedIPs itself — and
-        // AllowedIPs is WireGuard's OWN cryptokey-routing filter, checked
-        // BEFORE the kernel even attempts to send (confirmed for real: a
-        // direct `ping -I wg0` to an OLT's IP failed outright with "sendto:
-        // Required key not available", never even reaching iptables/the
-        // explicit route, while the exact same test against the
-        // TR069-widened subnet at least transmitted).
-        //
-        // v0.14.x incident fix — the widening below used to be
-        // UNCONDITIONAL for every WireGuard NAS, on the reasoning that no
-        // `nas.olt_management_subnet` column exists (same single-global-
-        // subnet limitation as OLT_MANAGEMENT_SUBNET/OLT_MANAGEMENT_GATEWAY
-        // everywhere else this env var is read). That "accepted
-        // limitation" was wrong, not just imprecise: WireGuard only lets
-        // ONE peer on an interface claim a given AllowedIPs CIDR at a time
-        // — the moment a SECOND NAS's WireGuard account also unconditionally
-        // claimed this same subnet, it silently stole the crypto-routing
-        // claim away from whichever NAS actually has OLTs behind it. This
-        // is exactly what happened for real: ro-hotspot (no OLTs at all)
-        // was revoke-and-regenerated on 2026-08-24, its fresh peer fragment
-        // re-asserted the claim ahead of test-x86-bajastu's own turn in the
-        // reconcile loop's alphabetical peer ordering, and all 3 real OLTs
-        // behind test-x86-bajastu silently dropped off LibreNMS monitoring
-        // for ~2 days before the conflict was diagnosed. Fixed by only
-        // widening for a NAS that actually has at least one OltDevice
-        // registered (Nas::oltDevices(), v0.8.1 OLT Credential Registry) —
-        // see CLAUDE.md's "OLT AllowedIPs Conflict" section for the full
-        // incident writeup.
-        $oltManagementSubnet = config('services.vpn.olt_management_subnet');
-
-        // withoutGlobalScopes() — this must resolve correctly regardless of
-        // whether the calling context has an authenticated user (Auth::check()
-        // gates both BelongsToTenant's TenantScope and BelongsToResellerScope);
-        // $account->nas is already the correct, trusted NAS, so scoping the
-        // existence check by anything else would be redundant at best and
-        // wrong at worst (e.g. a queued/system context with no logged-in user).
-        if (! empty($oltManagementSubnet) && $account->nas->oltDevices()->withoutGlobalScopes()->exists()) {
-            $allowedIps .= ', '.$oltManagementSubnet;
+        foreach ($account->nas->wireguardManagementSubnets() as $mgmt) {
+            $allowedIps .= ', '.$mgmt['subnet'];
         }
 
         File::put(

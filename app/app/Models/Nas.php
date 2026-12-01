@@ -96,6 +96,64 @@ class Nas extends Model
     }
 
     /**
+     * v0.10.1 PRASYARAT INFRA (B) — the single, DB-driven source of truth
+     * for "which management subnets does this NAS own", used identically by
+     * three previously-divergent call sites:
+     *   - VpnProvisioningService::issueWireGuardCredentials() (initial
+     *     WireGuard AllowedIPs, cryptokey-routing filter),
+     *   - VpnSyncRouteFragments (rewrites AllowedIPs + per-NAS mgmt SNAT
+     *     fragments every minute so a subnet follows its owning NAS when
+     *     nas.tr069_management_subnet changes), and
+     *   - VpnScriptService::wireGuardScriptOrThrow() (gates whether the
+     *     NAS's own /30 gateway /32 is appended to the router peer's
+     *     allowed-address).
+     *
+     * tr069_management_subnet is a genuine per-NAS column. The OLT
+     * management subnet is still a single global config value
+     * (services.vpn.olt_management_subnet, no per-NAS column yet — the
+     * documented limitation everywhere OLT_MANAGEMENT_SUBNET is read), so
+     * it's only claimed by a NAS that actually has an OltDevice registered
+     * (Nas::oltDevices()) — the exact gate that fixed the v0.14.x "OLT
+     * AllowedIPs Conflict" incident (see CLAUDE.md). Order is tr069 then
+     * olt, matching the AllowedIPs ordering the existing provisioning tests
+     * already assert.
+     *
+     * withoutGlobalScopes() on the OLT existence check: this resolves from
+     * queued/scheduled contexts (VpnSyncRouteFragments) with no
+     * authenticated user, where BelongsToTenant/BelongsToReseller scopes
+     * (gated on Auth::check()) would otherwise silently filter it out — the
+     * NAS instance itself is already the trusted, correct one.
+     *
+     * @return array<int, array{subnet: string, role: string}>
+     */
+    public function wireguardManagementSubnets(): array
+    {
+        $subnets = [];
+
+        if ($this->tr069_management_subnet !== null && $this->tr069_management_subnet !== '') {
+            $subnets[] = ['subnet' => $this->tr069_management_subnet, 'role' => 'tr069'];
+        }
+
+        $oltSubnet = config('services.vpn.olt_management_subnet');
+
+        if (! empty($oltSubnet) && $this->oltDevices()->withoutGlobalScopes()->exists()) {
+            $subnets[] = ['subnet' => $oltSubnet, 'role' => 'olt'];
+        }
+
+        return $subnets;
+    }
+
+    /**
+     * True when this NAS owns at least one management subnet — i.e. whether
+     * its WireGuard router peer needs the NAS's own /30 gateway /32 in
+     * allowed-address for MASQUERADE-based reverse routing to be accepted.
+     */
+    public function hasWireguardManagementSubnet(): bool
+    {
+        return $this->wireguardManagementSubnets() !== [];
+    }
+
+    /**
      * v0.14.2 — a NAS's own end-customer IP pools (hotspot/PPP), NOT the
      * VPN tunnel address pool (that's VpnIpPool, unrelated to Nas at all —
      * see CustomerIpPool's own docblock for the distinction).

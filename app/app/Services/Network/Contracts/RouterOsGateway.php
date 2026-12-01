@@ -310,4 +310,32 @@ interface RouterOsGateway
      * @return array{success: bool, message: ?string}
      */
     public function removePppoeServer(Nas $nas, string $comment): array;
+
+    /**
+     * v0.10.1 Outage Engine — READ-ONLY. Daftar lease DHCP router
+     * (`/ip/dhcp-server/lease/print`). Dipakai RouterVlan9Probe untuk
+     * mencocokkan IP CRU GenieACS / MAC manajemen ke lease bound VLAN 9.
+     * Mengembalikan [] bila router tak terjangkau (tidak melempar).
+     *
+     * @return array<int, array{address: ?string, mac: ?string, host_name: ?string, status: ?string, last_seen: ?string}>
+     */
+    public function dhcpLeases(Nas $nas): array;
+
+    /**
+     * v0.10.1 — READ-ONLY. Entri ARP (`/ip/arp/print`), opsional difilter
+     * ke satu interface (mis. `vlan9-TR069`). `complete=true` = L2 reachable.
+     * Mengembalikan [] bila router tak terjangkau.
+     *
+     * @return array<int, array{address: ?string, mac: ?string, complete: bool, interface: ?string}>
+     */
+    public function arpEntries(Nas $nas, ?string $interface = null): array;
+
+    /**
+     * v0.10.1 — READ-ONLY (policy `test`, bukan `write`). arp-ping L2 lewat
+     * `/ping ... arp-ping=yes interface=<if>`. Modem TR-069 TIDAK menjawab
+     * ICMP biasa, tapi menjawab arp-ping dari router di interface VLAN 9
+     * (fakta audit). true bila ada minimal satu balasan. false (tanpa
+     * melempar) bila tak terjangkau/ditolak.
+     */
+    public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool;
 }

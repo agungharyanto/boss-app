@@ -190,7 +190,7 @@
         [
             'id' => 'network',
             'label' => __('Network'),
-            'active' => request()->routeIs('web.nas.*') || request()->routeIs('web.vpn-script-generator.*') || request()->routeIs('web.cpe-devices.*') || request()->routeIs('web.remote-config.*') || request()->routeIs('web.provisioning-profiles.*') || request()->routeIs('web.wan-config-templates.*') || request()->routeIs('web.olt-devices.*') || request()->routeIs('web.monitoring.*'),
+            'active' => request()->routeIs('web.nas.*') || request()->routeIs('web.vpn-script-generator.*') || request()->routeIs('web.cpe-devices.*') || request()->routeIs('web.remote-config.*') || request()->routeIs('web.provisioning-profiles.*') || request()->routeIs('web.wan-config-templates.*') || request()->routeIs('web.olt-devices.*') || request()->routeIs('web.monitoring.*') || request()->routeIs('web.outage.*'),
             // v0.8.1 — nested one level deeper than a plain link: an item
             // with a 'children' key renders as its own expand/collapse
             // sub-group (own localStorage key, same pattern as the
@@ -220,6 +220,11 @@
                 // DeviceTrafficGraph's own $this->authorize('monitoring.view').
                 auth()->user()->can('monitoring.view')
                     ? ['route' => 'web.monitoring.index', 'label' => __('Monitoring')]
+                    : null,
+                // v0.10.1 Outage Engine — halaman Gangguan (deteksi ONT down,
+                // korelasi VLAN/ODP/NAS, insiden + timeline).
+                auth()->user()->can('outage.view')
+                    ? ['route' => 'web.outage.index', 'label' => __('Gangguan')]
                     : null,
                 // "Remote CPE" (dulu "Remote") — grup collapsible
                 // TOGGLE-MURNI (tanpa key 'route'): klik header HANYA
@@ -316,6 +321,10 @@
                 // v0.22.1 — CRUD Staff (Manajemen User). Gate viewAny UserPolicy.
                 auth()->user()->can('viewAny', \App\Models\User::class)
                     ? ['route' => 'web.staff.index', 'label' => __('Manajemen Staff')]
+                    : null,
+                // v0.10.1 Outage Engine — pengaturan deteksi gangguan per tenant.
+                auth()->user()->can('outage.manage')
+                    ? ['route' => 'web.settings.outage', 'label' => __('Outage Engine')]
                     : null,
             ]),
         ],

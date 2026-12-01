@@ -69,6 +69,10 @@ class NetworkProfileGroupMikrotikSyncTest extends TestCase
         $this->app->bind(RouterOsGateway::class, function () use ($pppResult, $hotspotResult, $pppoeServerResult, $poolResult, &$recorder) {
             return new class($pppResult, $hotspotResult, $pppoeServerResult, $poolResult, $recorder) implements RouterOsGateway
             {
+            // v0.10.1 Outage Engine — stub metode BACA (interface compliance).
+            public function dhcpLeases(Nas $nas): array { return []; }
+            public function arpEntries(Nas $nas, ?string $interface = null): array { return []; }
+            public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool { return false; }
                 public function __construct(
                     private readonly array $pppResult,
                     private readonly array $hotspotResult,

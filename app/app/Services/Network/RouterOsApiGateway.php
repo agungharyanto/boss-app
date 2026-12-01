@@ -706,4 +706,93 @@ class RouterOsApiGateway implements RouterOsGateway
             return ['success' => false, 'message' => $e->getMessage()];
         }
     }
+
+    public function dhcpLeases(Nas $nas): array
+    {
+        try {
+            $client = $this->client($nas, 10);
+            $rows = $client->query(new Query('/ip/dhcp-server/lease/print'))->read();
+
+            return array_map(static fn (array $l): array => [
+                'address' => $l['address'] ?? null,
+                'mac' => $l['mac-address'] ?? ($l['active-mac-address'] ?? null),
+                'host_name' => $l['host-name'] ?? null,
+                'status' => $l['status'] ?? null,
+                'last_seen' => $l['last-seen'] ?? null,
+            ], $rows);
+        } catch (Throwable $e) {
+            Log::warning("RouterOsApiGateway: gagal baca /ip/dhcp-server/lease di NAS #{$nas->id} ({$nas->mikrotik_ip}:{$nas->api_port}): {$e->getMessage()}");
+
+            return [];
+        }
+    }
+
+    public function arpEntries(Nas $nas, ?string $interface = null): array
+    {
+        try {
+            $client = $this->client($nas, 10);
+            $query = new Query('/ip/arp/print');
+            if ($interface !== null) {
+                $query->where('interface', $interface);
+            }
+            $rows = $client->query($query)->read();
+
+            return array_map(static fn (array $a): array => [
+                'address' => $a['address'] ?? null,
+                'mac' => $a['mac-address'] ?? null,
+                'complete' => ($a['complete'] ?? 'false') === 'true',
+                'interface' => $a['interface'] ?? null,
+            ], $rows);
+        } catch (Throwable $e) {
+            Log::warning("RouterOsApiGateway: gagal baca /ip/arp di NAS #{$nas->id} ({$nas->mikrotik_ip}:{$nas->api_port}): {$e->getMessage()}");
+
+            return [];
+        }
+    }
+
+    public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool
+    {
+        try {
+            $client = $this->client($nas, $count + 5);
+            $query = new Query('/ping');
+            $query->equal('address', $ip)
+                ->equal('interface', $interface)
+                ->equal('arp-ping', 'yes')
+                ->equal('count', (string) $count);
+
+            $replies = $client->query($query)->read();
+
+            foreach ($replies as $reply) {
+                if (isset($reply['received']) && (int) $reply['received'] > 0) {
+                    return true;
+                }
+                // Per-packet reply rows carry a `time` field on success
+                // (same convention as pingHost()).
+                if (isset($reply['time'])) {
+                    return true;
+                }
+            }
+
+            return false;
+        } catch (Throwable $e) {
+            Log::warning("RouterOsApiGateway: gagal arp-ping {$ip} di {$interface} NAS #{$nas->id}: {$e->getMessage()}");
+
+            return false;
+        }
+    }
+
+    /**
+     * Klien RouterOS per-panggilan (kredensial per-row, tak di-cache) —
+     * dipakai metode BACA v0.10.1.
+     */
+    private function client(Nas $nas, int $timeout): Client
+    {
+        return new Client([
+            'host' => $nas->mikrotik_ip,
+            'user' => $nas->api_username,
+            'pass' => $nas->api_password,
+            'port' => $nas->api_port,
+            'timeout' => $timeout,
+        ]);
+    }
 }

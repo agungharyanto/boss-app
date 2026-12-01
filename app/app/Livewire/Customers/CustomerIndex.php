@@ -390,6 +390,27 @@ class CustomerIndex extends Component
         return $customer;
     }
 
+    /**
+     * v0.10.1 — pilih link state dengan status TERBURUK bila pelanggan punya
+     * >1 langganan (urutan: down > suspect > pppoe_issue > checking > online
+     * > unmonitored).
+     *
+     * @param  \Illuminate\Support\Collection<int, \App\Models\CustomerLinkState>  $group
+     */
+    private function worstLinkState($group): ?\App\Models\CustomerLinkState
+    {
+        $rank = [
+            \App\Enums\LinkStatus::Down->value => 6,
+            \App\Enums\LinkStatus::Suspect->value => 5,
+            \App\Enums\LinkStatus::PppoeIssue->value => 4,
+            \App\Enums\LinkStatus::Checking->value => 3,
+            \App\Enums\LinkStatus::Online->value => 2,
+            \App\Enums\LinkStatus::Unmonitored->value => 1,
+        ];
+
+        return $group->sortByDesc(fn ($ls) => $rank[$ls->status->value] ?? 0)->first();
+    }
+
     public function render()
     {
         $referrerView = ! $this->isAdmin();
@@ -425,9 +446,19 @@ class CustomerIndex extends Component
             ->groupBy('customer_id')
             ->map(fn ($group) => $group->first());
 
+        // v0.10.1 Outage Engine — badge status koneksi per pelanggan di
+        // halaman ini saja (bukan N+1). CustomerLinkState tenant-scoped
+        // (BelongsToTenant). Status terburuk bila pelanggan punya >1 langganan.
+        $linkStateByCustomer = \App\Models\CustomerLinkState::query()
+            ->whereIn('customer_id', $customers->pluck('id'))
+            ->get(['customer_id', 'status', 'status_since'])
+            ->groupBy('customer_id')
+            ->map(fn ($group) => $this->worstLinkState($group));
+
         return view('livewire.customers.customer-index', [
             'customers' => $customers,
             'latestInvoiceByCustomer' => $latestInvoiceByCustomer,
+            'linkStateByCustomer' => $linkStateByCustomer,
             'referrerView' => $referrerView,
             'canCreate' => ! $referrerView && auth()->user()->can('create', Customer::class),
             'canRegister' => ! $referrerView && auth()->user()->can('register-customer'),

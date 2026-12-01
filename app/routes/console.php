@@ -3,6 +3,9 @@
 use App\Console\Commands\DispatchWorkOrders;
 use App\Console\Commands\GenerateDueInvoices;
 use App\Console\Commands\MarkOverdueInvoices;
+use App\Console\Commands\OutageEvaluate;
+use App\Console\Commands\OutageLearnMgmtMac;
+use App\Console\Commands\OutagePrune;
 use App\Console\Commands\PruneCustomerAutoSendDecisions;
 use App\Console\Commands\ReconcileCpeDevices;
 use App\Console\Commands\SyncContainerStats;
@@ -161,3 +164,10 @@ Schedule::command(SyncContainerStats::class)->everyFiveMinutes()->runInBackgroun
 // bedanya varian gate: interval sejak last_dispatch_run_at per tenant,
 // bukan cek jam tetap.
 Schedule::command(DispatchWorkOrders::class)->everyMinute();
+
+// v0.10.1 Outage Engine — evaluasi status koneksi + korelasi insiden tiap
+// menit; pelajari MAC manajemen VLAN 9 tiap 5 menit; retensi harian.
+// withoutOverlapping (siklus evaluate bisa menyentuh router/radacct).
+Schedule::command(OutageEvaluate::class)->everyMinute()->withoutOverlapping();
+Schedule::command(OutageLearnMgmtMac::class)->everyFiveMinutes()->withoutOverlapping();
+Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();

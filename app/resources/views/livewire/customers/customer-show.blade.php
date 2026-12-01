@@ -194,6 +194,13 @@
         @endif
     </div>
 
+    {{-- v0.10.1 Outage Engine — kartu Koneksi (status link + port ODP). --}}
+    @can('outage.view')
+        <div class="mb-4">
+            @livewire('network.customer-connection-card', ['customer' => $customer], key('conn-'.$customer->id))
+        </div>
+    @endcan
+
     {{-- Biaya & Perangkat (v0.27.1 — per langganan: tax_billable + sewa +
          subscription_charges instalasi/pembelian perangkat) --}}
     <div class="bg-white rounded-lg shadow p-4">

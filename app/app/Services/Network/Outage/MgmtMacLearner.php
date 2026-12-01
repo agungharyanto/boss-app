@@ -3,6 +3,7 @@
 namespace App\Services\Network\Outage;
 
 use App\Models\CpeDevice;
+use App\Models\Nas;
 use App\Services\Network\GenieAcsClientService;
 use Illuminate\Support\Facades\Log;
 
@@ -31,6 +32,18 @@ class MgmtMacLearner
      */
     public function learn(): array
     {
+        // v0.10.1 PERBAIKAN EVALUATOR — baca lease SEKALI per NAS manajemen
+        // dan cache tabelnya (satu login/NAS/10 menit). LinkStatusEvaluator
+        // (tiap menit) membaca cache ini untuk resolve IP target by
+        // mgmt_mac, jadi tak pernah login router hanya untuk lease.
+        $managementNas = Nas::withoutGlobalScopes()
+            ->whereNotNull('tr069_management_subnet')
+            ->whereNotNull('mikrotik_ip')
+            ->get();
+        foreach ($managementNas as $nas) {
+            $this->probe->fetchAndCacheLeases($nas);
+        }
+
         $cutoffIso = now()->subMinutes(self::FRESH_MINUTES)->toIso8601String();
 
         $devices = $this->genieAcs->queryDevices(

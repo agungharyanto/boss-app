@@ -338,4 +338,17 @@ interface RouterOsGateway
      * melempar) bila tak terjangkau/ditolak.
      */
     public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool;
+
+    /**
+     * v0.10.1 PERBAIKAN EVALUATOR — cadangan VLAN 9 BATCH dalam SATU sesi
+     * API (satu login per NAS per siklus). Baca `/ip/arp` SEKALI (difilter
+     * $interface); untuk tiap IP di $ips: entri ARP complete → up (tanpa
+     * arp-ping); selain itu arp-ping (count 2) SAMPAI batas $maxArpPing
+     * (sisanya `via=skipped`, dicek lagi siklus berikutnya — JANGAN
+     * dinyatakan down). Mengembalikan [] bila router tak terjangkau.
+     *
+     * @param  array<int, string>  $ips
+     * @return array<string, array{up: bool, via: string}> via: arp|arp-ping|none|skipped
+     */
+    public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array;
 }

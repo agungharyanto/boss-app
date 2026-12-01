@@ -5,6 +5,7 @@ namespace App\Services\Network\Outage;
 use App\Enums\LinkStatus;
 use App\Enums\OutageScopeType;
 use App\Enums\OutageStatus;
+use App\Enums\Vlan9State;
 use App\Models\CustomerLinkState;
 use App\Models\Odp;
 use App\Models\OdpPort;
@@ -90,7 +91,7 @@ class IncidentCorrelator
             }
             $recentDown = array_filter($group, fn ($ls) => $ls->down_detected_at !== null && $ls->down_detected_at->greaterThanOrEqualTo($windowFloor));
             if (count($group) >= $setting->mass_min_customers && count($recentDown) >= $setting->mass_min_customers) {
-                $sample = $this->arpSample($group, 5);
+                $sample = $this->vlan9Evidence($group);
                 $incident = $this->findOrCreateIncident($tenantId, OutageScopeType::Vlan, (string) $portId, "VLAN {$portId}", true, $sample);
                 foreach ($group as $ls) {
                     $this->attach($incident, $ls);
@@ -152,8 +153,18 @@ class IncidentCorrelator
             if ($ls->current_incident_id !== null && $this->incidentIsOpen($ls->current_incident_id)) {
                 continue;
             }
+            // v0.10.1 — Down → insiden verified=true. Suspect → insiden
+            // (verified=false) HANYA bila Lost-Carrier; suspect selain itu
+            // TANPA insiden pelanggan individual (tetap ikut deteksi massal
+            // di atas lewat $troubled, tapi tak membuka insiden sendiri).
+            $isDown = $ls->status === LinkStatus::Down;
+            $isSuspectLostCarrier = $ls->status === LinkStatus::Suspect
+                && $ls->last_terminate_cause === 'Lost-Carrier';
+            if (! $isDown && ! $isSuspectLostCarrier) {
+                continue;
+            }
             $customerName = $ls->customer?->name ?? "Subscription #{$subId}";
-            $verified = $ls->status === LinkStatus::Down; // suspect → belum terverifikasi
+            $verified = $isDown; // suspect(Lost-Carrier) → belum terverifikasi
             $incident = $this->findOrCreateIncident($tenantId, OutageScopeType::Customer, (string) $subId, $customerName, $verified);
             $this->attach($incident, $ls);
             $opened += $incident->wasRecentlyCreated ? 1 : 0;
@@ -196,37 +207,43 @@ class IncidentCorrelator
     }
 
     /**
-     * arp-ping sampel (maks $max) untuk verifikasi VLAN — dicatat di meta
-     * event pembuka. Tidak memblokir pembentukan insiden.
+     * v0.10.1 PERBAIKAN EVALUATOR — bukti VLAN 9 untuk meta event pembuka
+     * insiden massal, dari vlan9_state yang SUDAH ditentukan evaluator
+     * (satu panggilan probe + cadangan router di sana). TIDAK login router
+     * lagi di sini — menjaga "≤1 login per NAS per siklus" (evaluator yang
+     * pegang akses router). "sampel maks 5" = 5 anggota VLAN 9 down pertama
+     * sebagai contoh bukti.
      *
      * @param  array<int, CustomerLinkState>  $group
-     * @return array{sampled: int, answered: int}
+     * @return array{members: int, vlan9_down: int, vlan9_up: int, vlan9_unknown: int, sample_down: array<int, string>}
      */
-    private function arpSample(array $group, int $max): array
+    private function vlan9Evidence(array $group): array
     {
-        $sampled = 0;
-        $answered = 0;
+        $down = 0;
+        $up = 0;
+        $unknown = 0;
+        $sampleDown = [];
         foreach ($group as $ls) {
-            if ($sampled >= $max) {
-                break;
-            }
-            $cpe = $ls->customer?->cpeDevices->first(fn ($c) => ! empty($c->mgmt_mac) && ! empty($c->mgmt_ip_last));
-            if ($cpe === null) {
-                continue;
-            }
-            $nas = $this->probe->nasForManagementIp($cpe->mgmt_ip_last);
-            if ($nas === null) {
-                continue;
-            }
-            $lease = $this->probe->leaseByMac($nas, $cpe->mgmt_mac);
-            $ip = $lease['address'] ?? $cpe->mgmt_ip_last;
-            $sampled++;
-            if ($this->probe->arpPing($nas, $ip)) {
-                $answered++;
+            $state = $ls->vlan9_state;
+            if ($state === Vlan9State::Down) {
+                $down++;
+                if (count($sampleDown) < 5) {
+                    $sampleDown[] = $ls->customer?->name ?? "Subscription #{$ls->subscription_id}";
+                }
+            } elseif ($state === Vlan9State::Up) {
+                $up++;
+            } else {
+                $unknown++;
             }
         }
 
-        return ['sampled' => $sampled, 'answered' => $answered];
+        return [
+            'members' => count($group),
+            'vlan9_down' => $down,
+            'vlan9_up' => $up,
+            'vlan9_unknown' => $unknown,
+            'sample_down' => $sampleDown,
+        ];
     }
 
     private function findOrCreateIncident(int $tenantId, OutageScopeType $type, string $key, string $label, bool $verified, ?array $meta = null): OutageIncident

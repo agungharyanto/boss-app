@@ -134,6 +134,28 @@ return [
         'ztp_omci_activation_enabled' => (bool) env('OLT_ZTP_OMCI_ACTIVATION_ENABLED', false),
     ],
 
+    // v0.10.1 Outage Engine — penyetelan evaluator VLAN 9. Semua punya
+    // default aman; tak wajib ada di .env.
+    'outage' => [
+        // Nama interface VLAN 9 untuk arp-ping cadangan di router.
+        'vlan9_interface' => env('OUTAGE_VLAN9_INTERFACE', 'vlan9-TR069'),
+        // Status terklasifikasi (pppoe_issue/down/suspect yang punya IP)
+        // dicek ulang ke jaringan paling cepat sekali per N menit.
+        'recheck_minutes' => (int) env('OUTAGE_RECHECK_MINUTES', 15),
+        // Batas keras arp-ping ke SATU router per siklus (sisanya ditunda
+        // ke siklus berikutnya) — pengaman anti-banjir login.
+        'max_arp_ping' => (int) env('OUTAGE_MAX_ARP_PING', 20),
+        // Umur cache tabel lease per NAS (ditulis MgmtMacLearner tiap 10m).
+        'lease_cache_minutes' => (int) env('OUTAGE_LEASE_CACHE_MINUTES', 12),
+        // Sesi radacct terakhir lebih lama dari ini (dan tidak up) → unmonitored.
+        'unmonitored_after_days' => (int) env('OUTAGE_UNMONITORED_AFTER_DAYS', 7),
+        // Transisi yang saat pertama terlihat sudah down lebih lama dari ini
+        // TIDAK membuka insiden (pelanggan sudah lama offline sebelum engine).
+        'stale_down_hours' => (int) env('OUTAGE_STALE_DOWN_HOURS', 24),
+        // Maksimum IP per satu panggilan /net/probe (sidecar juga membatasi).
+        'probe_batch_size' => (int) env('OUTAGE_PROBE_BATCH_SIZE', 100),
+    ],
+
     // v0.6.2 OpenVPN provisioning — these paths are the boss-app side of
     // the vpn_pki/vpn_ccd named volumes shared with the openvpn container
     // (docker-compose.yml), NOT the openvpn container's own /etc/openvpn/*

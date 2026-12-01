@@ -165,9 +165,11 @@ Schedule::command(SyncContainerStats::class)->everyFiveMinutes()->runInBackgroun
 // bukan cek jam tetap.
 Schedule::command(DispatchWorkOrders::class)->everyMinute();
 
-// v0.10.1 Outage Engine — evaluasi status koneksi + korelasi insiden tiap
-// menit; pelajari MAC manajemen VLAN 9 tiap 5 menit; retensi harian.
-// withoutOverlapping (siklus evaluate bisa menyentuh router/radacct).
-Schedule::command(OutageEvaluate::class)->everyMinute()->withoutOverlapping();
-Schedule::command(OutageLearnMgmtMac::class)->everyFiveMinutes()->withoutOverlapping();
+// v0.10.1 Outage Engine (PERBAIKAN EVALUATOR) — evaluasi status koneksi +
+// korelasi insiden tiap menit; pelajari MAC manajemen VLAN 9 + cache lease
+// tiap 10 menit (bukan 5); retensi harian. runInBackground supaya loop
+// schedule:run (60s) tak terblokir oleh siklus evaluate; withoutOverlapping
+// mencegah dua siklus bertumpuk.
+Schedule::command(OutageEvaluate::class)->everyMinute()->withoutOverlapping()->runInBackground();
+Schedule::command(OutageLearnMgmtMac::class)->everyTenMinutes()->withoutOverlapping()->runInBackground();
 Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();

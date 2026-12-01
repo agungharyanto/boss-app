@@ -395,4 +395,39 @@ class OltSidecarClientTest extends TestCase
             return true;
         });
     }
+
+    public function test_probe_posts_signed_body_to_net_probe_endpoint(): void
+    {
+        Http::fake([
+            'olt-sidecar-test:8080/net/probe' => Http::response([
+                'success' => true,
+                'results' => [
+                    '10.1.1.88' => ['icmp_ok' => true, 'tcp_ok' => false, 'rtt_ms' => 7.2, 'allowed' => true],
+                ],
+            ], 200),
+        ]);
+
+        $result = app(OltSidecarClient::class)->probe(['10.1.1.88'], ['10.1.0.0/20'], requestedBy: null);
+
+        $this->assertTrue($result['success']);
+        $this->assertTrue($result['results']['10.1.1.88']['icmp_ok']);
+
+        Http::assertSent(function ($request) {
+            $this->assertSame('http://olt-sidecar-test:8080/net/probe', $request->url());
+            $this->assertNotEmpty($request->header('X-Olt-Signature'));
+            $this->assertNotEmpty($request->header('X-Olt-Timestamp'));
+
+            $payload = json_decode($request->body(), true);
+            $this->assertSame(['10.1.1.88'], $payload['ips']);
+            $this->assertSame(['10.1.0.0/20'], $payload['subnets']);
+
+            // Signature harus atas body MENTAH persis (sama posture read()).
+            // $request->header() mengembalikan array nilai header — ambil [0].
+            $timestamp = (int) $request->header('X-Olt-Timestamp')[0];
+            $expected = app(OltSidecarHmac::class)->sign($request->body(), $timestamp);
+            $this->assertSame($expected, $request->header('X-Olt-Signature')[0]);
+
+            return true;
+        });
+    }
 }

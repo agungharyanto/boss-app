@@ -49,9 +49,26 @@ class CustomerIpPoolMikrotikSyncTest extends TestCase
         $this->app->bind(RouterOsGateway::class, fn () => new class($success, $message) implements RouterOsGateway
         {
             // v0.10.1 Outage Engine — stub metode BACA (interface compliance).
-            public function dhcpLeases(Nas $nas): array { return []; }
-            public function arpEntries(Nas $nas, ?string $interface = null): array { return []; }
-            public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool { return false; }
+            public function dhcpLeases(Nas $nas): array
+            {
+                return [];
+            }
+
+            public function arpEntries(Nas $nas, ?string $interface = null): array
+            {
+                return [];
+            }
+
+            public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool
+            {
+                return false;
+            }
+
+            public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+            {
+                return [];
+            }
+
             public function __construct(private readonly bool $success, private readonly ?string $message) {}
 
             public function ping(Nas $nas): array

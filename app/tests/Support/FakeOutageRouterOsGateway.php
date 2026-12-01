@@ -22,6 +22,11 @@ class FakeOutageRouterOsGateway implements RouterOsGateway
 
     public int $arpPingCalls = 0;
 
+    /** @var array<int, int> nas_id => jumlah panggilan batch (≈login) */
+    public array $batchCallsByNas = [];
+
+    public int $batchArpPings = 0;
+
     public function dhcpLeases(Nas $nas): array
     {
         return $this->leases;
@@ -37,6 +42,39 @@ class FakeOutageRouterOsGateway implements RouterOsGateway
         $this->arpPingCalls++;
 
         return $this->arpPingUp[$ip] ?? false;
+    }
+
+    public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+    {
+        $this->batchCallsByNas[$nas->id] = ($this->batchCallsByNas[$nas->id] ?? 0) + 1;
+
+        $arpComplete = [];
+        foreach ($this->arp as $a) {
+            if (($a['address'] ?? null) !== null && ($a['complete'] ?? false) === true) {
+                $arpComplete[$a['address']] = true;
+            }
+        }
+
+        $results = [];
+        $pings = 0;
+        foreach (array_values(array_unique(array_filter($ips))) as $ip) {
+            if (isset($arpComplete[$ip])) {
+                $results[$ip] = ['up' => true, 'via' => 'arp'];
+
+                continue;
+            }
+            if ($pings >= $maxArpPing) {
+                $results[$ip] = ['up' => false, 'via' => 'skipped'];
+
+                continue;
+            }
+            $pings++;
+            $this->batchArpPings++;
+            $up = $this->arpPingUp[$ip] ?? false;
+            $results[$ip] = ['up' => $up, 'via' => $up ? 'arp-ping' : 'none'];
+        }
+
+        return $results;
     }
 
     // --- metode lain: no-op/default (tak dipakai test outage) ---

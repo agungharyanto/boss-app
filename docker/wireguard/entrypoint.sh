@@ -56,6 +56,13 @@ OLT_MANAGEMENT_SUBNET="${OLT_MANAGEMENT_SUBNET:-}"
 GENIEACS_CWMP_INTERNAL_IP="${GENIEACS_CWMP_INTERNAL_IP:-}"
 GENIEACS_NBI_INTERNAL_IP="${GENIEACS_NBI_INTERNAL_IP:-}"
 INFRA_TUNNEL_BLOCK_CIDR="${INFRA_TUNNEL_BLOCK_CIDR:-}"
+# v0.10.1 Outage Engine — olt-sidecar mem-probe VLAN 9 (ICMP/TCP-connect)
+# lewat tunnel, jadi ia butuh FORWARD ke subnet tr069 persis seperti
+# genieacs-cwmp/nbi. Ditambahkan ke sumber role tr069 di loop reconcile.
+# (.231 memang sudah di dalam INFRA_TUNNEL_BLOCK_CIDR, jadi SNAT reverse +
+# base-block FORWARD sudah mencakupnya; yang kurang hanya FORWARD role
+# tr069 yang sengaja sempit ke genieacs saja.)
+OLT_SIDECAR_INTERNAL_IP="${OLT_SIDECAR_INTERNAL_IP:-}"
 
 mkdir -p "$PEERS_DIR" "$ADDRESSES_DIR" "$MGMT_DIR"
 
@@ -378,7 +385,7 @@ while true; do
             # only narrows tr069, never widens it.
             mgmt_sources=""
             case "$role" in
-                tr069) mgmt_sources="$GENIEACS_CWMP_INTERNAL_IP $GENIEACS_NBI_INTERNAL_IP" ;;
+                tr069) mgmt_sources="$GENIEACS_CWMP_INTERNAL_IP $GENIEACS_NBI_INTERNAL_IP $OLT_SIDECAR_INTERNAL_IP" ;;
                 olt)   mgmt_sources="$INFRA_TUNNEL_BLOCK_CIDR" ;;
             esac
             for src in $mgmt_sources; do

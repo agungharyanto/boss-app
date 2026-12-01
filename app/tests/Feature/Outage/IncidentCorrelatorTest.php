@@ -127,6 +127,34 @@ class IncidentCorrelatorTest extends TestCase
         $this->assertNull($ls->fresh()->current_incident_id);
     }
 
+    public function test_suspect_without_lost_carrier_opens_no_customer_incident(): void
+    {
+        $tenant = Tenant::factory()->create();
+        OutageSetting::forTenant($tenant->id)->update(['mass_min_customers' => 99]);
+        $ls = $this->downState($tenant, 'vlan10', status: LinkStatus::Suspect);
+        $ls->update(['last_terminate_cause' => 'User-Request']);
+
+        $res = $this->correlator()->correlateTenant($tenant->id, [$ls->subscription_id], baseline: false);
+
+        $this->assertSame(0, $res['opened']);
+        $this->assertSame(0, OutageIncident::count());
+    }
+
+    public function test_suspect_with_lost_carrier_opens_unverified_customer_incident(): void
+    {
+        $tenant = Tenant::factory()->create();
+        OutageSetting::forTenant($tenant->id)->update(['mass_min_customers' => 99]);
+        $ls = $this->downState($tenant, 'vlan10', status: LinkStatus::Suspect);
+        $ls->update(['last_terminate_cause' => 'Lost-Carrier']);
+
+        $res = $this->correlator()->correlateTenant($tenant->id, [$ls->subscription_id], baseline: false);
+
+        $this->assertSame(1, $res['opened']);
+        $incident = OutageIncident::where('scope_type', OutageScopeType::Customer->value)->first();
+        $this->assertNotNull($incident);
+        $this->assertFalse((bool) $incident->verified); // suspect → belum terverifikasi
+    }
+
     public function test_incident_codes_unique_and_sequential_per_tenant(): void
     {
         $a = Tenant::factory()->create();

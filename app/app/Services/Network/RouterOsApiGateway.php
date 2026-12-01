@@ -781,6 +781,76 @@ class RouterOsApiGateway implements RouterOsGateway
         }
     }
 
+    public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+    {
+        $ips = array_values(array_unique(array_filter($ips)));
+        if ($ips === []) {
+            return [];
+        }
+
+        try {
+            // SATU koneksi untuk baca ARP + semua arp-ping (satu login per
+            // NAS per siklus). timeout memberi margin untuk sampai
+            // $maxArpPing arp-ping @ ~count detik masing-masing.
+            $client = $this->client($nas, 10 + ($maxArpPing * 3));
+
+            $arpQuery = new Query('/ip/arp/print');
+            $arpQuery->where('interface', $interface);
+            $arpRows = $client->query($arpQuery)->read();
+
+            $arpComplete = [];
+            foreach ($arpRows as $a) {
+                $addr = $a['address'] ?? null;
+                if ($addr !== null && ($a['complete'] ?? 'false') === 'true') {
+                    $arpComplete[$addr] = true;
+                }
+            }
+
+            $results = [];
+            $pings = 0;
+
+            foreach ($ips as $ip) {
+                if (isset($arpComplete[$ip])) {
+                    $results[$ip] = ['up' => true, 'via' => 'arp'];
+
+                    continue;
+                }
+
+                if ($pings >= $maxArpPing) {
+                    // Batas keras arp-ping tercapai — jangan nyatakan down,
+                    // tunda ke siklus berikutnya.
+                    $results[$ip] = ['up' => false, 'via' => 'skipped'];
+
+                    continue;
+                }
+
+                $pings++;
+                $pingQuery = new Query('/ping');
+                $pingQuery->equal('address', $ip)
+                    ->equal('interface', $interface)
+                    ->equal('arp-ping', 'yes')
+                    ->equal('count', '2');
+                $replies = $client->query($pingQuery)->read();
+
+                $up = false;
+                foreach ($replies as $reply) {
+                    if ((isset($reply['received']) && (int) $reply['received'] > 0) || isset($reply['time'])) {
+                        $up = true;
+                        break;
+                    }
+                }
+
+                $results[$ip] = ['up' => $up, 'via' => $up ? 'arp-ping' : 'none'];
+            }
+
+            return $results;
+        } catch (Throwable $e) {
+            Log::warning("RouterOsApiGateway: gagal vlan9ArpProbeBatch di NAS #{$nas->id} ({$nas->mikrotik_ip}:{$nas->api_port}): {$e->getMessage()}");
+
+            return [];
+        }
+    }
+
     /**
      * Klien RouterOS per-panggilan (kredensial per-row, tak di-cache) —
      * dipakai metode BACA v0.10.1.

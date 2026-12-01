@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Tenant;
+use App\Services\Network\OltSidecarClient;
 use App\Services\Network\Outage\IncidentCorrelator;
 use App\Services\Network\Outage\LinkStatusEvaluator;
 use App\Services\Network\Outage\RouterVlan9Probe;
@@ -25,13 +26,17 @@ class OutageEvaluate extends Command
         $start = microtime(true);
 
         $probe = app(RouterVlan9Probe::class);
-        $evaluator = new LinkStatusEvaluator($probe);
+        $evaluator = new LinkStatusEvaluator($probe, app(OltSidecarClient::class));
         $correlator = new IncidentCorrelator($probe);
 
         $evaluated = 0;
         $opened = 0;
         $resolved = 0;
         $byStatus = [];
+        $probeCalls = 0;
+        $probeIps = 0;
+        $routerLogins = 0;
+        $arpPings = 0;
 
         foreach (Tenant::query()->pluck('id') as $tenantId) {
             $res = $evaluator->evaluateTenant($tenantId);
@@ -40,6 +45,10 @@ class OutageEvaluate extends Command
             $evaluated += $res['evaluated'];
             $opened += $corr['opened'];
             $resolved += $corr['resolved'];
+            $probeCalls += $res['probe_calls'];
+            $probeIps += $res['probe_ips'];
+            $routerLogins += $res['router_logins'];
+            $arpPings += $res['arp_pings'];
             foreach ($res['by_status'] as $k => $v) {
                 $byStatus[$k] = ($byStatus[$k] ?? 0) + $v;
             }
@@ -48,7 +57,10 @@ class OutageEvaluate extends Command
         $duration = round(microtime(true) - $start, 1);
 
         $statusStr = collect($byStatus)->map(fn ($v, $k) => "{$k}={$v}")->implode(' ');
-        $this->info("outage:evaluate: {$evaluated} subscription, insiden dibuka={$opened} selesai={$resolved}, {$duration}s | {$statusStr}");
+        $this->info(
+            "outage:evaluate: {$evaluated} subscription, insiden dibuka={$opened} selesai={$resolved}, {$duration}s | ".
+            "probe={$probeCalls}/{$probeIps}ip login_router={$routerLogins} arp-ping={$arpPings} | {$statusStr}"
+        );
 
         return self::SUCCESS;
     }

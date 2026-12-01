@@ -5,6 +5,7 @@ namespace App\Services\Network\Outage;
 use App\Models\Nas;
 use App\Services\Network\Contracts\RouterOsGateway;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * v0.10.1 Outage Engine — pengecek VLAN 9 TR-069 lewat router (RouterOsGateway,
@@ -28,6 +29,76 @@ class RouterVlan9Probe
     private ?Collection $managementNas = null;
 
     public function __construct(private readonly RouterOsGateway $gateway) {}
+
+    private function leaseCacheKey(int $nasId): string
+    {
+        return "outage:leases:{$nasId}";
+    }
+
+    /**
+     * v0.10.1 PERBAIKAN EVALUATOR — baca lease sekali dari router dan cache
+     * tabelnya per NAS (dipanggil MgmtMacLearner tiap 10 menit). Evaluator
+     * yang jalan tiap menit membaca cache ini (leaseAddressByMacCached),
+     * jadi TIDAK login ke router hanya untuk resolve IP target.
+     *
+     * @return array<int, array{address: ?string, mac: ?string, host_name: ?string, status: ?string, last_seen: ?string}>
+     */
+    public function fetchAndCacheLeases(Nas $nas): array
+    {
+        $leases = $this->gateway->dhcpLeases($nas);
+        $this->leasesByNas[$nas->id] = $leases;
+
+        if ($leases !== []) {
+            Cache::put(
+                $this->leaseCacheKey($nas->id),
+                $leases,
+                now()->addMinutes((int) config('services.outage.lease_cache_minutes', 12)),
+            );
+        }
+
+        return $leases;
+    }
+
+    /**
+     * @return array<int, array{address: ?string, mac: ?string, host_name: ?string, status: ?string, last_seen: ?string}>
+     */
+    public function cachedLeases(int $nasId): array
+    {
+        return Cache::get($this->leaseCacheKey($nasId), []);
+    }
+
+    /**
+     * Alamat lease terkini (prioritas bound) untuk $mac dari CACHE lease —
+     * tanpa login router. null bila tak ada.
+     */
+    public function leaseAddressByMacCached(int $nasId, string $mac): ?string
+    {
+        $needle = strtolower($mac);
+        $match = null;
+
+        foreach ($this->cachedLeases($nasId) as $lease) {
+            if (($lease['mac'] ?? null) !== null && strtolower($lease['mac']) === $needle) {
+                if (($lease['status'] ?? null) === 'bound') {
+                    return $lease['address'];
+                }
+                $match ??= $lease['address'];
+            }
+        }
+
+        return $match;
+    }
+
+    /**
+     * Cadangan VLAN 9 BATCH (satu login per NAS) — delegasi ke gateway
+     * dengan interface VLAN 9 terkonfigurasi.
+     *
+     * @param  array<int, string>  $ips
+     * @return array<string, array{up: bool, via: string}>
+     */
+    public function vlan9ArpProbeBatch(Nas $nas, array $ips, int $maxArpPing): array
+    {
+        return $this->gateway->vlan9ArpProbeBatch($nas, $ips, $this->vlan9Interface(), $maxArpPing);
+    }
 
     /**
      * Nama interface VLAN 9 default untuk arp-ping (dapat di-override config).

@@ -43,9 +43,26 @@ class OltDeviceServiceTest extends TestCase
         $this->app->bind(RouterOsGateway::class, fn () => new class implements RouterOsGateway
         {
             // v0.10.1 Outage Engine — stub metode BACA (interface compliance).
-            public function dhcpLeases(Nas $nas): array { return []; }
-            public function arpEntries(Nas $nas, ?string $interface = null): array { return []; }
-            public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool { return false; }
+            public function dhcpLeases(Nas $nas): array
+            {
+                return [];
+            }
+
+            public function arpEntries(Nas $nas, ?string $interface = null): array
+            {
+                return [];
+            }
+
+            public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool
+            {
+                return false;
+            }
+
+            public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+            {
+                return [];
+            }
+
             public function ping(Nas $nas): array
             {
                 return ['online' => true, 'message' => null];
@@ -196,6 +213,26 @@ class OltDeviceServiceTest extends TestCase
             public function removePppoeServer(Nas $nas, string $comment): array
             {
                 return ['success' => true, 'message' => null];
+            }
+
+            public function dhcpLeases(Nas $nas): array
+            {
+                return [];
+            }
+
+            public function arpEntries(Nas $nas, ?string $interface = null): array
+            {
+                return [];
+            }
+
+            public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool
+            {
+                return false;
+            }
+
+            public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+            {
+                return [];
             }
         });
 

@@ -48,6 +48,9 @@ class CpeDevice extends Model
         'mgmt_mac',
         'mgmt_mac_learned_at',
         'mgmt_ip_last',
+        // v0.10.1 PERBAIKAN EVALUATOR — profil probe VLAN 9 (olt-sidecar).
+        'probe_icmp_ok_at',
+        'probe_tcp_ok_at',
     ];
 
     protected function casts(): array
@@ -61,6 +64,8 @@ class CpeDevice extends Model
             'wifi_provisioned_at' => 'datetime',
             'modem_type_source' => ModemTypeAssignmentSource::class,
             'mgmt_mac_learned_at' => 'datetime',
+            'probe_icmp_ok_at' => 'datetime',
+            'probe_tcp_ok_at' => 'datetime',
         ];
     }
 

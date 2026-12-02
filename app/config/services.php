@@ -154,6 +154,12 @@ return [
         'stale_down_hours' => (int) env('OUTAGE_STALE_DOWN_HOURS', 24),
         // Maksimum IP per satu panggilan /net/probe (sidecar juga membatasi).
         'probe_batch_size' => (int) env('OUTAGE_PROBE_BATCH_SIZE', 100),
+        // Batas keras connection request GenieACS per siklus (langkah 2);
+        // sisanya dicek siklus berikutnya — anti-banjir antrean NBI.
+        'max_connection_request' => (int) env('OUTAGE_MAX_CONNECTION_REQUEST', 20),
+        // Timeout HTTP klien ke NBI untuk connection request (NBI sendiri
+        // membatasi tunggu internal ±2s; ini hanya margin, BUKAN Sleep 90s).
+        'connection_request_timeout' => (int) env('OUTAGE_CONNECTION_REQUEST_TIMEOUT', 5),
     ],
 
     // v0.6.2 OpenVPN provisioning — these paths are the boss-app side of

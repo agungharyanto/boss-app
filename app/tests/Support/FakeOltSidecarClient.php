@@ -18,6 +18,9 @@ class FakeOltSidecarClient extends OltSidecarClient
     /** @var array<int, string> */
     public array $lastIps = [];
 
+    /** @var array<string, int> */
+    public array $lastPorts = [];
+
     /** @var array<int, string> */
     public array $lastSubnets = [];
 
@@ -26,19 +29,29 @@ class FakeOltSidecarClient extends OltSidecarClient
         // Sengaja TIDAK memanggil parent (tak butuh HMAC untuk fake).
     }
 
-    public function probe(array $ips, array $subnets, ?int $requestedBy = null): array
+    public function probe(array $targets, array $subnets, ?int $requestedBy = null): array
     {
         $this->probeCalls++;
-        $this->lastIps = array_values($ips);
         $this->lastSubnets = array_values($subnets);
+        $this->lastIps = [];
+        $this->lastPorts = [];
 
         $results = [];
-        foreach ($ips as $ip) {
+        foreach ($targets as $t) {
+            // EVALUATOR 2: target = {ip, port}; string polos tetap diterima.
+            $ip = is_array($t) ? ($t['ip'] ?? null) : $t;
+            $port = is_array($t) ? ($t['port'] ?? 7547) : 7547;
+            if ($ip === null) {
+                continue;
+            }
+            $this->lastIps[] = $ip;
+            $this->lastPorts[$ip] = (int) $port;
             $cfg = $this->results[$ip] ?? [];
             $results[$ip] = [
                 'icmp_ok' => $cfg['icmp_ok'] ?? false,
                 'tcp_ok' => $cfg['tcp_ok'] ?? false,
                 'rtt_ms' => $cfg['rtt_ms'] ?? null,
+                'port' => (int) $port,
                 'allowed' => true,
             ];
         }

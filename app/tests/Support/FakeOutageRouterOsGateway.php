@@ -44,9 +44,21 @@ class FakeOutageRouterOsGateway implements RouterOsGateway
         return $this->arpPingUp[$ip] ?? false;
     }
 
-    public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+    public function vlan9RouterBackup(Nas $nas, array $items, string $interface, int $maxArpPing = 20): array
     {
         $this->batchCallsByNas[$nas->id] = ($this->batchCallsByNas[$nas->id] ?? 0) + 1;
+
+        $leaseByMac = [];
+        $leaseByIp = [];
+        foreach ($this->leases as $l) {
+            $mac = isset($l['mac']) ? strtolower($l['mac']) : null;
+            if ($mac !== null) {
+                $leaseByMac[$mac] = ['ip' => $l['address'] ?? null, 'mac' => $l['mac'] ?? null];
+            }
+            if (($l['address'] ?? null) !== null) {
+                $leaseByIp[$l['address']] = ['ip' => $l['address'], 'mac' => $l['mac'] ?? null];
+            }
+        }
 
         $arpComplete = [];
         foreach ($this->arp as $a) {
@@ -57,21 +69,36 @@ class FakeOutageRouterOsGateway implements RouterOsGateway
 
         $results = [];
         $pings = 0;
-        foreach (array_values(array_unique(array_filter($ips))) as $ip) {
-            if (isset($arpComplete[$ip])) {
-                $results[$ip] = ['up' => true, 'via' => 'arp'];
+        foreach ($items as $item) {
+            $key = $item['key'];
+            $mac = isset($item['mac']) && $item['mac'] !== null ? strtolower($item['mac']) : null;
+            $ip = $item['ip'] ?? null;
+
+            $lease = ($mac !== null ? ($leaseByMac[$mac] ?? null) : null)
+                ?? ($ip !== null ? ($leaseByIp[$ip] ?? null) : null);
+            $leaseIp = $lease['ip'] ?? null;
+            $leaseMac = $lease['mac'] ?? null;
+            $target = $leaseIp ?? $ip;
+
+            if ($target === null) {
+                $results[$key] = ['up' => false, 'via' => 'none', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
+
+                continue;
+            }
+            if (isset($arpComplete[$target])) {
+                $results[$key] = ['up' => true, 'via' => 'arp', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
 
                 continue;
             }
             if ($pings >= $maxArpPing) {
-                $results[$ip] = ['up' => false, 'via' => 'skipped'];
+                $results[$key] = ['up' => false, 'via' => 'skipped', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
 
                 continue;
             }
             $pings++;
             $this->batchArpPings++;
-            $up = $this->arpPingUp[$ip] ?? false;
-            $results[$ip] = ['up' => $up, 'via' => $up ? 'arp-ping' : 'none'];
+            $up = $this->arpPingUp[$target] ?? false;
+            $results[$key] = ['up' => $up, 'via' => 'arp-ping', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
         }
 
         return $results;

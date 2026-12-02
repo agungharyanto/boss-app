@@ -4,7 +4,6 @@ use App\Console\Commands\DispatchWorkOrders;
 use App\Console\Commands\GenerateDueInvoices;
 use App\Console\Commands\MarkOverdueInvoices;
 use App\Console\Commands\OutageEvaluate;
-use App\Console\Commands\OutageLearnMgmtMac;
 use App\Console\Commands\OutagePrune;
 use App\Console\Commands\PruneCustomerAutoSendDecisions;
 use App\Console\Commands\ReconcileCpeDevices;
@@ -165,11 +164,12 @@ Schedule::command(SyncContainerStats::class)->everyFiveMinutes()->runInBackgroun
 // bukan cek jam tetap.
 Schedule::command(DispatchWorkOrders::class)->everyMinute();
 
-// v0.10.1 Outage Engine (PERBAIKAN EVALUATOR) — evaluasi status koneksi +
-// korelasi insiden tiap menit; pelajari MAC manajemen VLAN 9 + cache lease
-// tiap 10 menit (bukan 5); retensi harian. runInBackground supaya loop
+// v0.10.1 Outage Engine (PERBAIKAN EVALUATOR 2) — evaluasi status koneksi +
+// korelasi insiden tiap menit; retensi harian. runInBackground supaya loop
 // schedule:run (60s) tak terblokir oleh siklus evaluate; withoutOverlapping
-// mencegah dua siklus bertumpuk.
+// mencegah dua siklus bertumpuk. outage:learn-mgmt-mac SENGAJA TIDAK lagi
+// dijadwalkan — EVALUATOR 2 mempelajari mgmt_mac langsung dari lease di sesi
+// router cadangan (langkah 2.3), hanya saat VLAN 9 diduga down. Perintahnya
+// tetap ada untuk pemakaian manual.
 Schedule::command(OutageEvaluate::class)->everyMinute()->withoutOverlapping()->runInBackground();
-Schedule::command(OutageLearnMgmtMac::class)->everyTenMinutes()->withoutOverlapping()->runInBackground();
 Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();

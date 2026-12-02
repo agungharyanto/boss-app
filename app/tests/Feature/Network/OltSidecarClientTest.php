@@ -407,7 +407,7 @@ class OltSidecarClientTest extends TestCase
             ], 200),
         ]);
 
-        $result = app(OltSidecarClient::class)->probe(['10.1.1.88'], ['10.1.0.0/20'], requestedBy: null);
+        $result = app(OltSidecarClient::class)->probe([['ip' => '10.1.1.88', 'port' => 58000]], ['10.1.0.0/20'], requestedBy: null);
 
         $this->assertTrue($result['success']);
         $this->assertTrue($result['results']['10.1.1.88']['icmp_ok']);
@@ -418,7 +418,8 @@ class OltSidecarClientTest extends TestCase
             $this->assertNotEmpty($request->header('X-Olt-Timestamp'));
 
             $payload = json_decode($request->body(), true);
-            $this->assertSame(['10.1.1.88'], $payload['ips']);
+            // EVALUATOR 2: payload kini `targets` = [{ip, port}], bukan `ips`.
+            $this->assertSame([['ip' => '10.1.1.88', 'port' => 58000]], $payload['targets']);
             $this->assertSame(['10.1.0.0/20'], $payload['subnets']);
 
             // Signature harus atas body MENTAH persis (sama posture read()).

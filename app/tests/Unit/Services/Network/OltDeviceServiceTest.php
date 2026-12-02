@@ -58,7 +58,7 @@ class OltDeviceServiceTest extends TestCase
                 return false;
             }
 
-            public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+            public function vlan9RouterBackup(Nas $nas, array $items, string $interface, int $maxArpPing = 20): array
             {
                 return [];
             }
@@ -230,7 +230,7 @@ class OltDeviceServiceTest extends TestCase
                 return false;
             }
 
-            public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+            public function vlan9RouterBackup(Nas $nas, array $items, string $interface, int $maxArpPing = 20): array
             {
                 return [];
             }

@@ -18,7 +18,7 @@ import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-_TCP_PORT = 7547
+_DEFAULT_TCP_PORT = 7547
 _ICMP_COUNT = 2
 _ICMP_TIMEOUT_S = 1
 _TCP_TIMEOUT_S = 1
@@ -55,32 +55,45 @@ def _icmp(ip: str) -> tuple[bool, float | None]:
     return True, rtt
 
 
-def _tcp(ip: str) -> bool:
-    """TCP connect ke 7547 — hanya handshake, langsung tutup. Tidak
-    mengirim byte apa pun."""
+def _tcp(ip: str, port: int) -> bool:
+    """TCP connect ke `port` (port ConnectionRequestURL modem) — hanya
+    handshake, langsung tutup. Tidak mengirim byte apa pun."""
     try:
-        with socket.create_connection((ip, _TCP_PORT), timeout=_TCP_TIMEOUT_S):
+        with socket.create_connection((ip, port), timeout=_TCP_TIMEOUT_S):
             return True
-    except (OSError, socket.timeout):
+    except (OSError, socket.timeout, OverflowError):
         return False
 
 
-def _probe_one(ip: str) -> dict:
+def _probe_one(target: tuple[str, int]) -> dict:
+    ip, port = target
     icmp_ok, rtt = _icmp(ip)
-    tcp_ok = _tcp(ip)
+    tcp_ok = _tcp(ip, port)
     return {
         'icmp_ok': icmp_ok,
         'tcp_ok': tcp_ok,
         'rtt_ms': rtt,
+        'port': port,
         'allowed': True,
     }
 
 
-def probe(ips: list[str], subnets: list[str]) -> dict[str, dict]:
-    """Probe paralel. `subnets` = daftar CIDR manajemen yang diizinkan.
-    IP di luar semua subnet → {allowed: False} TANPA menyentuh jaringan.
+def _coerce_port(raw) -> int:
+    try:
+        p = int(raw)
+    except (TypeError, ValueError):
+        return _DEFAULT_TCP_PORT
+    return p if 1 <= p <= 65535 else _DEFAULT_TCP_PORT
 
-    @return {ip: {icmp_ok, tcp_ok, rtt_ms, allowed}}
+
+def probe(targets: list, subnets: list[str]) -> dict[str, dict]:
+    """Probe paralel. `targets` = daftar {ip, port} (port = port
+    ConnectionRequestURL modem; default 7547 bila kosong/invalid). Boleh
+    juga string IP polos (port default). `subnets` = CIDR manajemen yang
+    diizinkan; IP di luar semua subnet → {allowed: False} TANPA menyentuh
+    jaringan.
+
+    @return {ip: {icmp_ok, tcp_ok, rtt_ms, port, allowed}}
     """
     networks: list = []
     for cidr in subnets:
@@ -89,22 +102,29 @@ def probe(ips: list[str], subnets: list[str]) -> dict[str, dict]:
         except ValueError:
             continue
 
-    # Dedup, pertahankan urutan.
-    seen: dict[str, None] = {}
-    for ip in ips:
-        seen.setdefault(str(ip), None)
-    unique_ips = list(seen.keys())
-
-    allowed_ips = [ip for ip in unique_ips if _in_any_subnet(ip, networks)]
-    rejected_ips = [ip for ip in unique_ips if ip not in allowed_ips]
+    # Normalisasi + dedup per IP (port pertama untuk IP itu menang).
+    norm: dict[str, int] = {}
+    for t in targets:
+        if isinstance(t, dict):
+            ip = str(t.get('ip', ''))
+            port = _coerce_port(t.get('port'))
+        else:
+            ip = str(t)
+            port = _DEFAULT_TCP_PORT
+        if ip != '' and ip not in norm:
+            norm[ip] = port
 
     results: dict[str, dict] = {}
-    for ip in rejected_ips:
-        results[ip] = {'icmp_ok': False, 'tcp_ok': False, 'rtt_ms': None, 'allowed': False}
+    allowed: list[tuple[str, int]] = []
+    for ip, port in norm.items():
+        if _in_any_subnet(ip, networks):
+            allowed.append((ip, port))
+        else:
+            results[ip] = {'icmp_ok': False, 'tcp_ok': False, 'rtt_ms': None, 'port': port, 'allowed': False}
 
-    if allowed_ips:
-        with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(allowed_ips))) as pool:
-            for ip, res in zip(allowed_ips, pool.map(_probe_one, allowed_ips)):
-                results[ip] = res
+    if allowed:
+        with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(allowed))) as pool:
+            for target, res in zip(allowed, pool.map(_probe_one, allowed)):
+                results[target[0]] = res
 
     return results

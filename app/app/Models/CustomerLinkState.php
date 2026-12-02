@@ -30,6 +30,7 @@ class CustomerLinkState extends Model
         'nas_port_id',
         'vlan9_state',
         'vlan9_checked_at',
+        'vlan9_source',
         'status',
         'status_since',
         'down_detected_at',
@@ -62,5 +63,42 @@ class CustomerLinkState extends Model
     public function currentIncident(): BelongsTo
     {
         return $this->belongsTo(OutageIncident::class, 'current_incident_id');
+    }
+
+    /**
+     * v0.10.1 EVALUATOR 2 — label sumber pengecekan VLAN 9 untuk UI.
+     */
+    public function vlan9SourceLabel(): ?string
+    {
+        return match ($this->vlan9_source) {
+            'probe' => 'Probe WireGuard',
+            'tr069' => 'TR-069 (GenieACS)',
+            'arp' => 'ARP router',
+            'arp-ping' => 'arp-ping router',
+            default => null,
+        };
+    }
+
+    /**
+     * Keterangan ringkas "VLAN 9 terakhir dicek": waktu + state + sumber;
+     * bila PPPoE sedang up, cek VLAN 9 adalah sisa dari saat terakhir putus.
+     */
+    public function vlan9CheckedSummary(): string
+    {
+        if ($this->vlan9_checked_at === null) {
+            return 'belum';
+        }
+
+        $parts = $this->vlan9_checked_at->translatedFormat('d M H:i');
+        $parts .= ' ('.($this->vlan9_state?->label() ?? '-').')';
+        $source = $this->vlan9SourceLabel();
+        if ($source !== null) {
+            $parts .= ' · '.$source;
+        }
+        if ($this->pppoe_up) {
+            $parts .= ' · dicek saat PPPoE putus';
+        }
+
+        return $parts;
     }
 }

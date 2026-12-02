@@ -4,58 +4,63 @@ namespace App\Services\Network\Outage;
 
 use App\Enums\LinkStatus;
 use App\Enums\SubscriptionStatus;
+use App\Enums\Tr069Root;
 use App\Enums\Vlan9State;
 use App\Models\CpeDevice;
 use App\Models\CustomerLinkState;
 use App\Models\OutageLinkTransition;
 use App\Models\OutageSetting;
 use App\Models\Subscription;
+use App\Services\Network\GenieAcsClientService;
 use App\Services\Network\OltSidecarClient;
 use App\Support\RadiusUsernameResolver;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 
 /**
- * v0.10.1 Outage Engine (PERBAIKAN EVALUATOR) — status koneksi tiap
- * subscription Active per tenant tiap menit. Mesin status di
- * customer_link_states. Insiden dibentuk terpisah oleh IncidentCorrelator.
+ * v0.10.1 Outage Engine (PERBAIKAN EVALUATOR 2) — status koneksi tiap
+ * subscription Active per tenant tiap menit. Insiden dibentuk terpisah oleh
+ * IncidentCorrelator.
  *
- * PERFORMA (ganti evaluator lama ±400 login router/siklus = 114s):
- *  - IP target VLAN 9 dari CACHE lease by mgmt_mac (ditulis MgmtMacLearner
- *    tiap 10m) → fallback mgmt_ip_last. TIDAK login router untuk lease.
- *  - SATU panggilan /net/probe (olt-sidecar) untuk SEMUA kandidat (ICMP +
- *    TCP 7547). icmp_ok||tcp_ok = VLAN 9 up.
- *  - Non-penjawab → cadangan router: SATU sesi API per NAS per siklus
- *    (vlan9ArpProbeBatch: baca ARP sekali + arp-ping ≤ max). Tanpa kandidat
- *    tersisa → TIDAK login router sama sekali.
- *  - Status terklasifikasi dicek ulang paling cepat sekali / recheck_minutes
- *    (vlan9_checked_at), bukan tiap siklus.
+ * URUTAN CEK VLAN 9 (hindari login router sebisa mungkin):
+ *  1. SATU /net/probe (olt-sidecar) untuk semua kandidat — ICMP + TCP ke
+ *     PORT ConnectionRequestURL modem (mayoritas 58000, bukan 7547).
+ *     menjawab → up (source=probe).
+ *  2. yang diam → connection request GenieACS paralel (HTTP 5s, NBI internal
+ *     ±2s, BUKAN Sleep 90s; maks per siklus). HTTP 200 (device Inform) →
+ *     up (source=tr069). Task getParameterValues ringan, 202 dihapus.
+ *  3. HANYA yang gagal 1 DAN 2 DAN status BELUM down → SATU sesi API per NAS:
+ *     lease by mgmt_mac/ip + ARP + arp-ping (maks per siklus). ARP complete →
+ *     up (source=arp); arp-ping → up (source=arp-ping)/down. mgmt_mac
+ *     dipelajari dari lease yang cocok. Pelanggan yang SUDAH down dicek ulang
+ *     HANYA lewat 1-2 (tanpa router).
+ *  - Status terklasifikasi dicek ulang paling cepat tiap recheck_minutes
+ *    (vlan9_checked_at). vlan9_source disimpan.
  *
- * ATURAN KLASIFIKASI (spec Langkah 3):
- *  - sesi radacct terakhir > unmonitored_after_days (dan tidak up) / tak
- *    pernah ada → unmonitored.
- *  - pppoe up → online; down dalam grace → checking.
- *  - lewat grace, down: VLAN 9 up → pppoe_issue; down terkonfirmasi → down;
- *    unknown → suspect.
- *  - baseline tanpa insiden; transisi yang saat pertama terlihat sudah down
- *    > stale_down_hours → newly_troubled=false (tak buka insiden).
+ * ATURAN KLASIFIKASI: sesi radacct >unmonitored_after_days (tak up)/tak
+ * pernah → unmonitored; up→online; down dalam grace→checking; lewat grace:
+ * VLAN 9 up→pppoe_issue, down terkonfirmasi→down, unknown→suspect. Baseline
+ * tanpa insiden; transisi yang saat pertama terlihat sudah down
+ * >stale_down_hours → newly_troubled=false.
  */
 class LinkStatusEvaluator
 {
     public function __construct(
         private readonly RouterVlan9Probe $probe,
         private readonly OltSidecarClient $sidecar,
+        private readonly GenieAcsClientService $genieAcs,
     ) {}
 
     /**
-     * @return array{baseline: bool, evaluated: int, newly_troubled: array<int, int>, by_status: array<string, int>, probe_calls: int, probe_ips: int, router_logins: int, arp_pings: int}
+     * @return array{baseline: bool, evaluated: int, newly_troubled: array<int, int>, by_status: array<string, int>, probe_calls: int, probe_ips: int, cr_calls: int, router_logins: int, arp_pings: int}
      */
     public function evaluateTenant(int $tenantId): array
     {
         $setting = OutageSetting::forTenant($tenantId);
 
+        $empty = ['baseline' => false, 'evaluated' => 0, 'newly_troubled' => [], 'by_status' => [], 'probe_calls' => 0, 'probe_ips' => 0, 'cr_calls' => 0, 'router_logins' => 0, 'arp_pings' => 0];
         if (! $setting->outage_enabled) {
-            return ['baseline' => false, 'evaluated' => 0, 'newly_troubled' => [], 'by_status' => [], 'probe_calls' => 0, 'probe_ips' => 0, 'router_logins' => 0, 'arp_pings' => 0];
+            return $empty;
         }
 
         $grace = $setting->grace_minutes;
@@ -63,6 +68,8 @@ class LinkStatusEvaluator
         $unmonitoredDays = (int) config('services.outage.unmonitored_after_days', 7);
         $staleDownHours = (int) config('services.outage.stale_down_hours', 24);
         $maxArpPing = (int) config('services.outage.max_arp_ping', 20);
+        $maxCr = (int) config('services.outage.max_connection_request', 20);
+        $crTimeout = (int) config('services.outage.connection_request_timeout', 5);
 
         $baseline = ! CustomerLinkState::withoutGlobalScopes()->where('tenant_id', $tenantId)->exists();
 
@@ -91,7 +98,7 @@ class LinkStatusEvaluator
             ->get()
             ->keyBy('subscription_id');
 
-        // --- Fase 1: keputusan dasar per-sub + kumpulkan id kandidat ---
+        // --- Fase 1: keputusan dasar + kumpulkan kandidat (perlu cek VLAN 9) ---
         $plans = [];
         $candidateIds = [];
         foreach ($subs as $sub) {
@@ -106,9 +113,11 @@ class LinkStatusEvaluator
             $plan = [
                 'sub' => $sub, 'prev' => $prev, 'primary' => $primary, 'rad' => $rad,
                 'pppoe_up' => $pppoeUp, 'last_seen' => $lastSeen,
-                'status' => null, 'vlan9' => null, 'vlan9_checked' => false,
-                'down_detected_at' => $prev?->down_detected_at, 'newly' => false,
-                'newly_eligible' => false, 'cpe' => null, 'target_ip' => null, 'nas' => null,
+                'status' => null, 'vlan9' => null, 'vlan9_checked' => false, 'vlan9_source' => $prev?->vlan9_source,
+                'down_detected_at' => $prev?->down_detected_at, 'newly' => false, 'newly_eligible' => false,
+                'cpe' => null, 'probe_ip' => null, 'probe_port' => 7547, 'nas' => null,
+                'genieacs_id' => null, 'root' => Tr069Root::InternetGatewayDevice->value, 'mgmt_mac' => null,
+                'allow_router' => true, 'resolved' => null,
             ];
 
             $tooOld = ! $pppoeUp && ($lastSeen === null || $lastSeen->lt(now()->subDays($unmonitoredDays)));
@@ -120,7 +129,6 @@ class LinkStatusEvaluator
                 $plan['status'] = LinkStatus::Online;
                 $plan['down_detected_at'] = null;
             } elseif ($baseline || $prev === null) {
-                // Pertama terlihat down → klasifikasi sekarang (tanpa checking).
                 $plan['down_detected_at'] = now();
                 $plan['newly_eligible'] = ! $baseline && $lastSeen !== null && $lastSeen->gte(now()->subHours($staleDownHours));
                 $candidateIds[] = $sub->id;
@@ -138,11 +146,13 @@ class LinkStatusEvaluator
                     $candidateIds[] = $sub->id;
                 }
             } else {
-                // Sudah terklasifikasi: cek ulang paling cepat tiap recheck_minutes.
+                // Sudah terklasifikasi (pppoe_issue/down/suspect).
                 $lastCheck = $prev->vlan9_checked_at;
                 $dueRecheck = $lastCheck === null || $lastCheck->lte(now()->subMinutes($recheckMinutes));
                 $plan['down_detected_at'] = $prev->down_detected_at ?? now();
                 if ($dueRecheck) {
+                    // down → hanya langkah 1-2 (tanpa router).
+                    $plan['allow_router'] = $prev->status !== LinkStatus::Down;
                     $candidateIds[] = $sub->id;
                 } else {
                     $plan['status'] = $prev->status;
@@ -153,113 +163,107 @@ class LinkStatusEvaluator
             $plans[$sub->id] = $plan;
         }
 
-        // --- Fase 2: resolve IP target + NAS per kandidat ---
-        $probeIps = [];
-        $subnets = [];
-        $nasById = [];
+        // --- Fase 2: resolve target (CRU ip+port dari GenieACS, fallback mgmt_ip_last) ---
+        $this->resolveTargets($candidateIds, $plans);
+
+        $stats = ['probe_calls' => 0, 'probe_ips' => 0, 'cr_calls' => 0, 'router_logins' => 0, 'arp_pings' => 0];
+        $subnets = $this->probe->managementSubnets();
+
+        // --- Fase 3: SATU fase probe sidecar (dipotong ≤ batch) ---
+        $probeTargets = [];
         foreach ($candidateIds as $subId) {
-            [$cpe, $mac, $ip] = $this->mgmtTargetFor($plans[$subId]['sub']);
-            $plans[$subId]['cpe'] = $cpe;
-
-            if ($cpe === null || $mac === null) {
-                continue; // tanpa MAC → unknown
-            }
-
-            $nas = $ip !== null ? $this->probe->nasForManagementIp($ip) : null;
-            if ($nas === null) {
-                continue;
-            }
-
-            $targetIp = $this->probe->leaseAddressByMacCached($nas->id, $mac) ?? $ip;
-            if ($targetIp === null) {
-                continue;
-            }
-
-            $plans[$subId]['target_ip'] = $targetIp;
-            $plans[$subId]['nas'] = $nas;
-            $nasById[$nas->id] = $nas;
-            $probeIps[$targetIp] = true;
-            if (! empty($nas->tr069_management_subnet)) {
-                $subnets[$nas->tr069_management_subnet] = true;
+            $ip = $plans[$subId]['probe_ip'];
+            if ($ip !== null) {
+                $probeTargets[$subId] = ['ip' => $ip, 'port' => $plans[$subId]['probe_port']];
             }
         }
+        $stats['probe_ips'] = count($probeTargets);
+        $probeResult = $this->runProbe(array_values($probeTargets), $subnets, $stats);
 
-        $stats = ['probe_calls' => 0, 'probe_ips' => count($probeIps), 'router_logins' => 0, 'arp_pings' => 0];
-
-        // --- Fase 3: probe sidecar (dipotong ≤ probe_batch_size/call karena
-        // sidecar membatasi jumlah IP per panggilan; tetap SATU fase probe,
-        // nol login router). Defensif: sidecar down/timeout TIDAK boleh
-        // menggagalkan siklus — kandidat jatuh ke cadangan router.
-        $probeResult = [];
-        if ($probeIps !== []) {
-            $batchSize = max(1, (int) config('services.outage.probe_batch_size', 100));
-            foreach (array_chunk(array_keys($probeIps), $batchSize) as $chunk) {
-                try {
-                    $resp = $this->sidecar->probe($chunk, array_keys($subnets));
-                    foreach (($resp['results'] ?? []) as $ip => $r) {
-                        $probeResult[$ip] = $r;
-                    }
-                } catch (\Throwable $e) {
-                    Log::warning('LinkStatusEvaluator: /net/probe gagal, fallback cadangan router: '.$e->getMessage());
-                }
-                $stats['probe_calls']++;
-            }
-        }
-
-        // --- Fase 4: non-penjawab → cadangan router per NAS (satu login/NAS) ---
-        $nonRespByNas = [];
         foreach ($candidateIds as $subId) {
-            $ip = $plans[$subId]['target_ip'];
-            if ($ip === null || $plans[$subId]['nas'] === null) {
-                continue;
-            }
-            $pr = $probeResult[$ip] ?? null;
-            $up = $pr !== null && (($pr['icmp_ok'] ?? false) === true || ($pr['tcp_ok'] ?? false) === true);
-            if ($up) {
-                $plans[$subId]['vlan9_resolved'] = 'up';
+            $ip = $plans[$subId]['probe_ip'];
+            $pr = $ip !== null ? ($probeResult[$ip] ?? null) : null;
+            if ($pr !== null && (($pr['icmp_ok'] ?? false) === true || ($pr['tcp_ok'] ?? false) === true)) {
+                $plans[$subId]['resolved'] = 'up';
+                $plans[$subId]['vlan9_source'] = 'probe';
                 $this->recordProbeProfile($plans[$subId]['cpe'], $pr);
-            } else {
-                $nonRespByNas[$plans[$subId]['nas']->id][$ip] = true;
             }
         }
 
-        $routerResult = [];
-        foreach ($nonRespByNas as $nasId => $ipSet) {
-            $batch = $this->probe->vlan9ArpProbeBatch($nasById[$nasId], array_keys($ipSet), $maxArpPing);
+        // --- Fase 4: connection request GenieACS (silent, punya genieacs_id, cap) ---
+        $crItems = [];
+        foreach ($candidateIds as $subId) {
+            if ($plans[$subId]['resolved'] !== null) {
+                continue;
+            }
+            if ($plans[$subId]['genieacs_id'] === null) {
+                continue;
+            }
+            if (count($crItems) >= $maxCr) {
+                break;
+            }
+            $crItems[$subId] = ['device_id' => $plans[$subId]['genieacs_id'], 'root' => $plans[$subId]['root']];
+        }
+        if ($crItems !== []) {
+            $crResult = $this->genieAcs->connectionRequestProbe(array_values($crItems), $crTimeout);
+            $stats['cr_calls'] = count($crItems);
+            foreach ($crItems as $subId => $it) {
+                $r = $crResult[$it['device_id']] ?? null;
+                if ($r !== null && ($r['up'] ?? false) === true) {
+                    $plans[$subId]['resolved'] = 'up';
+                    $plans[$subId]['vlan9_source'] = 'tr069';
+                }
+            }
+        }
+
+        // --- Fase 5: cadangan router (gagal 1&2, allow_router, ada NAS) ---
+        $byNas = [];
+        foreach ($candidateIds as $subId) {
+            if ($plans[$subId]['resolved'] !== null) {
+                continue;
+            }
+            if (! $plans[$subId]['allow_router'] || $plans[$subId]['nas'] === null) {
+                continue;
+            }
+            $byNas[$plans[$subId]['nas']->id][] = $subId;
+        }
+        foreach ($byNas as $nasId => $subIds) {
+            $nas = null;
+            $items = [];
+            foreach ($subIds as $subId) {
+                $nas ??= $plans[$subId]['nas'];
+                $items[] = ['key' => $subId, 'mac' => $plans[$subId]['mgmt_mac'], 'ip' => $plans[$subId]['probe_ip']];
+            }
+            $backup = $this->probe->vlan9RouterBackup($nas, $items, $maxArpPing);
             $stats['router_logins']++;
-            foreach ($batch as $ip => $r) {
-                $routerResult[$ip] = $r;
-                // Hitung PERCOBAAN arp-ping (sukses 'arp-ping' + gagal 'none'),
-                // bukan 'arp' (tak perlu ping) / 'skipped' (kena batas).
-                if (in_array($r['via'] ?? '', ['arp-ping', 'none'], true)) {
+            foreach ($subIds as $subId) {
+                $r = $backup[$subId] ?? null;
+                if ($r === null) {
+                    continue; // router tak terjangkau → unknown (fase 6)
+                }
+                $via = $r['via'] ?? '';
+                if ($via === 'arp-ping') {
                     $stats['arp_pings']++;
                 }
+                $this->learnMacFromLease($plans[$subId]['cpe'], $r);
+                if ($r['up'] === true) {
+                    $plans[$subId]['resolved'] = 'up';
+                    $plans[$subId]['vlan9_source'] = ($via === 'arp') ? 'arp' : 'arp-ping';
+                } elseif ($via === 'skipped') {
+                    $plans[$subId]['resolved'] = 'defer';
+                } elseif ($via === 'arp-ping') {
+                    // arp-ping dicoba tapi tak dijawab → down terkonfirmasi.
+                    $plans[$subId]['resolved'] = 'down';
+                    $plans[$subId]['vlan9_source'] = 'arp-ping';
+                }
+                // via='none' (tak ada target di lease & $item['ip']) → biarkan
+                // null → suspect (unknown) di fase 6.
             }
         }
 
-        // --- Fase 5: VLAN 9 final + status per kandidat ---
+        // --- Fase 6: status final per kandidat ---
         foreach ($candidateIds as $subId) {
-            $resolved = $plans[$subId]['vlan9_resolved'] ?? null;
-            $ip = $plans[$subId]['target_ip'];
-
-            if ($resolved === 'up') {
-                $vlan9 = 'up';
-            } elseif ($ip === null || $plans[$subId]['nas'] === null) {
-                $vlan9 = 'unknown';
-            } else {
-                $r = $routerResult[$ip] ?? null;
-                if ($r === null) {
-                    $vlan9 = 'unknown';           // NAS tak terjangkau
-                } elseif ($r['up'] === true) {
-                    $vlan9 = 'up';
-                } elseif (($r['via'] ?? '') === 'skipped') {
-                    $vlan9 = 'defer';
-                } else {
-                    $vlan9 = 'down';
-                }
-            }
-
-            $this->applyVlan9($plans[$subId], $vlan9);
+            $this->applyResolution($plans[$subId]);
         }
 
         // --- Persist ---
@@ -281,22 +285,119 @@ class LinkStatusEvaluator
             'by_status' => $byStatus,
             'probe_calls' => $stats['probe_calls'],
             'probe_ips' => $stats['probe_ips'],
+            'cr_calls' => $stats['cr_calls'],
             'router_logins' => $stats['router_logins'],
             'arp_pings' => $stats['arp_pings'],
         ];
     }
 
     /**
-     * Terapkan hasil VLAN 9 ke plan kandidat (by-ref via array key).
+     * Isi cpe/genieacs_id/root/mgmt_mac/probe_ip/probe_port/nas per kandidat.
+     * IP+port target probe = host:port ConnectionRequestURL terbaru (GenieACS),
+     * cadangan mgmt_ip_last + port 7547.
      *
-     * @param  array<string, mixed>  $plan
+     * @param  array<int, int>  $candidateIds
+     * @param  array<int, array<string, mixed>>  $plans  (by-ref)
      */
-    private function applyVlan9(array &$plan, string $vlan9): void
+    private function resolveTargets(array $candidateIds, array &$plans): void
     {
+        $genieIds = [];
+        foreach ($candidateIds as $subId) {
+            $cpe = $this->mgmtTargetFor($plans[$subId]['sub']);
+            $plans[$subId]['cpe'] = $cpe;
+            if ($cpe === null) {
+                continue;
+            }
+            $plans[$subId]['mgmt_mac'] = $cpe->mgmt_mac ?: null;
+            $plans[$subId]['root'] = ($cpe->tr069_root instanceof Tr069Root ? $cpe->tr069_root : Tr069Root::InternetGatewayDevice)->value;
+            if (! empty($cpe->genieacs_device_id)) {
+                $plans[$subId]['genieacs_id'] = $cpe->genieacs_device_id;
+                $genieIds[$cpe->genieacs_device_id] = true;
+            }
+        }
+
+        // Satu GET GenieACS untuk CRU semua kandidat.
+        $cruByDevice = [];
+        if ($genieIds !== []) {
+            try {
+                $devices = $this->genieAcs->queryDevices(
+                    ['_id' => ['$in' => array_keys($genieIds)]],
+                    ['_id', 'InternetGatewayDevice.ManagementServer.ConnectionRequestURL', 'Device.ManagementServer.ConnectionRequestURL'],
+                );
+                foreach ($devices as $d) {
+                    $id = $d['_id'] ?? null;
+                    if ($id === null) {
+                        continue;
+                    }
+                    $cruByDevice[$id] = $this->extractCru($d);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('LinkStatusEvaluator: query CRU GenieACS gagal: '.$e->getMessage());
+            }
+        }
+
+        foreach ($candidateIds as $subId) {
+            $cpe = $plans[$subId]['cpe'];
+            if ($cpe === null) {
+                continue;
+            }
+            $cru = $plans[$subId]['genieacs_id'] !== null ? ($cruByDevice[$plans[$subId]['genieacs_id']] ?? null) : null;
+            $ip = $cru['ip'] ?? ($cpe->mgmt_ip_last ?: null);
+            $port = $cru['port'] ?? 7547;
+            $plans[$subId]['probe_ip'] = $ip;
+            $plans[$subId]['probe_port'] = $port;
+            if ($ip !== null) {
+                $plans[$subId]['nas'] = $this->probe->nasForManagementIp($ip);
+            }
+        }
+    }
+
+    /**
+     * @param  array<int, array{ip: string, port: int}>  $targets
+     * @param  array<int, string>  $subnets
+     * @param  array<string, int>  $stats  (by-ref)
+     * @return array<string, array<string, mixed>> keyed by ip
+     */
+    private function runProbe(array $targets, array $subnets, array &$stats): array
+    {
+        if ($targets === []) {
+            return [];
+        }
+        $batchSize = max(1, (int) config('services.outage.probe_batch_size', 100));
+        $result = [];
+        foreach (array_chunk($targets, $batchSize) as $chunk) {
+            try {
+                $resp = $this->sidecar->probe($chunk, $subnets);
+                foreach (($resp['results'] ?? []) as $ip => $r) {
+                    $result[$ip] = $r;
+                }
+            } catch (\Throwable $e) {
+                Log::warning('LinkStatusEvaluator: /net/probe gagal, fallback CR/router: '.$e->getMessage());
+            }
+            $stats['probe_calls']++;
+        }
+
+        return $result;
+    }
+
+    /** @param  array<string, mixed>  $plan  (by-ref) */
+    private function applyResolution(array &$plan): void
+    {
+        $resolved = $plan['resolved'];
         $prevStatus = $plan['prev']?->status;
         $wasTrouble = in_array($prevStatus, [LinkStatus::Down, LinkStatus::Suspect], true);
 
-        if ($vlan9 === 'defer') {
+        if ($resolved === 'up') {
+            $plan['status'] = LinkStatus::PppoeIssue;
+            $plan['vlan9'] = Vlan9State::Up;
+            $plan['vlan9_checked'] = true;
+        } elseif ($resolved === 'down') {
+            $plan['status'] = LinkStatus::Down;
+            $plan['vlan9'] = Vlan9State::Down;
+            $plan['vlan9_checked'] = true;
+        } elseif ($resolved === 'defer') {
+            // Kena batas arp-ping — pertahankan status lama (atau suspect bila
+            // belum pernah terklasifikasi); jangan update checked_at.
             if ($prevStatus !== null && in_array($prevStatus, [LinkStatus::Down, LinkStatus::Suspect, LinkStatus::PppoeIssue], true)) {
                 $plan['status'] = $prevStatus;
                 $plan['vlan9'] = $plan['prev']->vlan9_state;
@@ -304,41 +405,55 @@ class LinkStatusEvaluator
                 $plan['status'] = LinkStatus::Suspect;
                 $plan['vlan9'] = Vlan9State::Unknown;
             }
-            $plan['vlan9_checked'] = false;
 
             return;
-        }
-
-        $plan['vlan9_checked'] = true;
-        if ($vlan9 === 'up') {
-            $plan['status'] = LinkStatus::PppoeIssue;
-            $plan['vlan9'] = Vlan9State::Up;
-        } elseif ($vlan9 === 'down') {
+        } elseif (! $plan['allow_router'] && $prevStatus === LinkStatus::Down) {
+            // Sudah down, dicek ulang via 1-2 saja, masih diam → tetap down.
             $plan['status'] = LinkStatus::Down;
             $plan['vlan9'] = Vlan9State::Down;
+            $plan['vlan9_checked'] = true;
         } else {
+            // Gagal 1&2, router tak bisa memastikan (tanpa mgmt/NAS, atau
+            // router tak terjangkau) → unknown → suspect.
             $plan['status'] = LinkStatus::Suspect;
             $plan['vlan9'] = Vlan9State::Unknown;
+            $plan['vlan9_checked'] = true;
+            if ($plan['vlan9_source'] === null || ! in_array($plan['vlan9_source'], ['probe', 'tr069', 'arp', 'arp-ping'], true)) {
+                $plan['vlan9_source'] = null;
+            }
         }
 
         $isTrouble = in_array($plan['status'], [LinkStatus::Down, LinkStatus::Suspect], true);
         $plan['newly'] = $isTrouble && ! $wasTrouble && $plan['newly_eligible'];
     }
 
-    /** @return array{0: ?CpeDevice, 1: ?string, 2: ?string} [cpe, mac, ip] */
-    private function mgmtTargetFor(Subscription $sub): array
+    private function mgmtTargetFor(Subscription $sub): ?CpeDevice
     {
         $customer = $sub->customer;
         if ($customer === null) {
-            return [null, null, null];
+            return null;
         }
-        foreach ($customer->cpeDevices as $cpe) {
-            if (! empty($cpe->mgmt_mac)) {
-                return [$cpe, $cpe->mgmt_mac, $cpe->mgmt_ip_last ?: null];
+        // Prioritas: CPE dengan genieacs_device_id (untuk CRU + CR); selain
+        // itu yang punya mgmt_mac.
+        $withGenie = $customer->cpeDevices->first(fn ($c) => ! empty($c->genieacs_device_id));
+        if ($withGenie !== null) {
+            return $withGenie;
+        }
+
+        return $customer->cpeDevices->first(fn ($c) => ! empty($c->mgmt_mac));
+    }
+
+    /** @return array{ip: ?string, port: ?int}|null */
+    private function extractCru(array $device): ?array
+    {
+        foreach (['InternetGatewayDevice', 'Device'] as $root) {
+            $url = $device[$root]['ManagementServer']['ConnectionRequestURL']['_value'] ?? null;
+            if (is_string($url) && preg_match('#https?://(\d+\.\d+\.\d+\.\d+)(?::(\d+))?#', $url, $m) === 1) {
+                return ['ip' => $m[1], 'port' => isset($m[2]) && $m[2] !== '' ? (int) $m[2] : null];
             }
         }
 
-        return [null, null, null];
+        return null;
     }
 
     /** @param  array<string, mixed>  $pr */
@@ -353,6 +468,32 @@ class LinkStatusEvaluator
         }
         if (($pr['tcp_ok'] ?? false) === true) {
             $attrs['probe_tcp_ok_at'] = now();
+        }
+        if ($attrs !== []) {
+            $cpe->forceFill($attrs)->save();
+        }
+    }
+
+    /**
+     * Pelajari mgmt_mac/mgmt_ip_last dari lease yang cocok di sesi router
+     * (langkah 2.3) — hanya bila ada, tak menimpa dengan kosong.
+     *
+     * @param  array{lease_ip?: ?string, lease_mac?: ?string}  $backupResult
+     */
+    private function learnMacFromLease(?CpeDevice $cpe, array $backupResult): void
+    {
+        if ($cpe === null) {
+            return;
+        }
+        $attrs = [];
+        $mac = $backupResult['lease_mac'] ?? null;
+        $ip = $backupResult['lease_ip'] ?? null;
+        if ($mac !== null && strtoupper($mac) !== strtoupper((string) $cpe->mgmt_mac)) {
+            $attrs['mgmt_mac'] = strtoupper($mac);
+            $attrs['mgmt_mac_learned_at'] = now();
+        }
+        if ($ip !== null && $ip !== $cpe->mgmt_ip_last) {
+            $attrs['mgmt_ip_last'] = $ip;
         }
         if ($attrs !== []) {
             $cpe->forceFill($attrs)->save();
@@ -432,6 +573,7 @@ class LinkStatusEvaluator
         if ($plan['vlan9_checked'] && $plan['vlan9'] !== null) {
             $attrs['vlan9_state'] = $plan['vlan9'] instanceof Vlan9State ? $plan['vlan9']->value : $plan['vlan9'];
             $attrs['vlan9_checked_at'] = now();
+            $attrs['vlan9_source'] = $plan['vlan9_source'];
         }
 
         CustomerLinkState::withoutGlobalScopes()->updateOrCreate(

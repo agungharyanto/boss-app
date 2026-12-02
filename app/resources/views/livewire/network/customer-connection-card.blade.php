@@ -21,7 +21,7 @@
             <dd>{{ $linkState->nas_port_id ?? '-' }}</dd>
 
             <dt class="text-gray-500">VLAN 9 terakhir dicek</dt>
-            <dd>{{ $linkState->vlan9_checked_at?->translatedFormat('d M H:i') ?? 'belum' }} ({{ $linkState->vlan9_state?->label() ?? '-' }})</dd>
+            <dd>{{ $linkState->vlan9CheckedSummary() }}</dd>
 
             @php
                 $mac = optional(\App\Models\CpeDevice::withoutGlobalScopes()->where('customer_id', $linkState->customer_id)->whereNotNull('mgmt_mac')->first())->mgmt_mac;

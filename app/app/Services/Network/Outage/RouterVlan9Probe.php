@@ -89,15 +89,15 @@ class RouterVlan9Probe
     }
 
     /**
-     * Cadangan VLAN 9 BATCH (satu login per NAS) — delegasi ke gateway
-     * dengan interface VLAN 9 terkonfigurasi.
+     * Cadangan VLAN 9 (satu login per NAS: lease + ARP + arp-ping) —
+     * delegasi ke gateway dengan interface VLAN 9 terkonfigurasi.
      *
-     * @param  array<int, string>  $ips
-     * @return array<string, array{up: bool, via: string}>
+     * @param  array<int, array{key: int|string, mac: ?string, ip: ?string}>  $items
+     * @return array<int|string, array{up: bool, via: string, lease_ip: ?string, lease_mac: ?string}>
      */
-    public function vlan9ArpProbeBatch(Nas $nas, array $ips, int $maxArpPing): array
+    public function vlan9RouterBackup(Nas $nas, array $items, int $maxArpPing): array
     {
-        return $this->gateway->vlan9ArpProbeBatch($nas, $ips, $this->vlan9Interface(), $maxArpPing);
+        return $this->gateway->vlan9RouterBackup($nas, $items, $this->vlan9Interface(), $maxArpPing);
     }
 
     /**
@@ -109,9 +109,24 @@ class RouterVlan9Probe
     }
 
     /**
-     * NAS yang tr069_management_subnet-nya memuat $ip, atau null.
+     * Daftar subnet manajemen (tr069_management_subnet) semua NAS ber-mikrotik_ip
+     * — dikirim ke /net/probe sebagai daftar subnet yang diizinkan.
+     *
+     * @return array<int, string>
      */
-    public function nasForManagementIp(string $ip): ?Nas
+    public function managementSubnets(): array
+    {
+        $this->loadManagementNas();
+
+        return $this->managementNas
+            ->pluck('tr069_management_subnet')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    private function loadManagementNas(): void
     {
         if ($this->managementNas === null) {
             $this->managementNas = Nas::withoutGlobalScopes()
@@ -119,6 +134,14 @@ class RouterVlan9Probe
                 ->whereNotNull('mikrotik_ip')
                 ->get();
         }
+    }
+
+    /**
+     * NAS yang tr069_management_subnet-nya memuat $ip, atau null.
+     */
+    public function nasForManagementIp(string $ip): ?Nas
+    {
+        $this->loadManagementNas();
 
         foreach ($this->managementNas as $nas) {
             if ($this->ipInCidr($ip, (string) $nas->tr069_management_subnet)) {

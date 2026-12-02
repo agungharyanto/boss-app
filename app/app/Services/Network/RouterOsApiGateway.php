@@ -781,25 +781,36 @@ class RouterOsApiGateway implements RouterOsGateway
         }
     }
 
-    public function vlan9ArpProbeBatch(Nas $nas, array $ips, string $interface, int $maxArpPing = 20): array
+    public function vlan9RouterBackup(Nas $nas, array $items, string $interface, int $maxArpPing = 20): array
     {
-        $ips = array_values(array_unique(array_filter($ips)));
-        if ($ips === []) {
+        if ($items === []) {
             return [];
         }
 
         try {
-            // SATU koneksi untuk baca ARP + semua arp-ping (satu login per
-            // NAS per siklus). timeout memberi margin untuk sampai
+            // SATU koneksi untuk baca lease + ARP + semua arp-ping (satu
+            // login per NAS per siklus). timeout memberi margin untuk sampai
             // $maxArpPing arp-ping @ ~count detik masing-masing.
             $client = $this->client($nas, 10 + ($maxArpPing * 3));
 
-            $arpQuery = new Query('/ip/arp/print');
-            $arpQuery->where('interface', $interface);
-            $arpRows = $client->query($arpQuery)->read();
+            $leaseRows = $client->query(new Query('/ip/dhcp-server/lease/print'))->read();
+            $leaseByMac = [];
+            $leaseByIp = [];
+            foreach ($leaseRows as $l) {
+                $addr = $l['address'] ?? null;
+                $mac = isset($l['mac-address']) ? strtolower($l['mac-address']) : null;
+                $bound = ($l['status'] ?? null) === 'bound';
+                if ($mac !== null && ($bound || ! isset($leaseByMac[$mac]))) {
+                    $leaseByMac[$mac] = ['ip' => $addr, 'mac' => $l['mac-address'] ?? null];
+                }
+                if ($addr !== null && ($bound || ! isset($leaseByIp[$addr]))) {
+                    $leaseByIp[$addr] = ['ip' => $addr, 'mac' => $l['mac-address'] ?? null];
+                }
+            }
 
+            $arpQuery = (new Query('/ip/arp/print'))->where('interface', $interface);
             $arpComplete = [];
-            foreach ($arpRows as $a) {
+            foreach ($client->query($arpQuery)->read() as $a) {
                 $addr = $a['address'] ?? null;
                 if ($addr !== null && ($a['complete'] ?? 'false') === 'true') {
                     $arpComplete[$addr] = true;
@@ -809,43 +820,59 @@ class RouterOsApiGateway implements RouterOsGateway
             $results = [];
             $pings = 0;
 
-            foreach ($ips as $ip) {
-                if (isset($arpComplete[$ip])) {
-                    $results[$ip] = ['up' => true, 'via' => 'arp'];
+            foreach ($items as $item) {
+                $key = $item['key'];
+                $mac = isset($item['mac']) && $item['mac'] !== null ? strtolower($item['mac']) : null;
+                $ip = $item['ip'] ?? null;
+
+                // Resolve lease: by MAC bila diketahui, selain itu by IP.
+                $lease = ($mac !== null ? ($leaseByMac[$mac] ?? null) : null)
+                    ?? ($ip !== null ? ($leaseByIp[$ip] ?? null) : null);
+                $leaseIp = $lease['ip'] ?? null;
+                $leaseMac = $lease['mac'] ?? null;
+                $target = $leaseIp ?? $ip;
+
+                if ($target === null) {
+                    $results[$key] = ['up' => false, 'via' => 'none', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
+
+                    continue;
+                }
+
+                if (isset($arpComplete[$target])) {
+                    $results[$key] = ['up' => true, 'via' => 'arp', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
 
                     continue;
                 }
 
                 if ($pings >= $maxArpPing) {
-                    // Batas keras arp-ping tercapai — jangan nyatakan down,
-                    // tunda ke siklus berikutnya.
-                    $results[$ip] = ['up' => false, 'via' => 'skipped'];
+                    $results[$key] = ['up' => false, 'via' => 'skipped', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
 
                     continue;
                 }
 
                 $pings++;
-                $pingQuery = new Query('/ping');
-                $pingQuery->equal('address', $ip)
+                $pingQuery = (new Query('/ping'))
+                    ->equal('address', $target)
                     ->equal('interface', $interface)
                     ->equal('arp-ping', 'yes')
                     ->equal('count', '2');
-                $replies = $client->query($pingQuery)->read();
 
                 $up = false;
-                foreach ($replies as $reply) {
+                foreach ($client->query($pingQuery)->read() as $reply) {
                     if ((isset($reply['received']) && (int) $reply['received'] > 0) || isset($reply['time'])) {
                         $up = true;
                         break;
                     }
                 }
 
-                $results[$ip] = ['up' => $up, 'via' => $up ? 'arp-ping' : 'none'];
+                // via='arp-ping' baik dijawab (up) maupun tidak (down) —
+                // menandai bahwa arp-ping BENAR dicoba (dipakai hitung batas).
+                $results[$key] = ['up' => $up, 'via' => 'arp-ping', 'lease_ip' => $leaseIp, 'lease_mac' => $leaseMac];
             }
 
             return $results;
         } catch (Throwable $e) {
-            Log::warning("RouterOsApiGateway: gagal vlan9ArpProbeBatch di NAS #{$nas->id} ({$nas->mikrotik_ip}:{$nas->api_port}): {$e->getMessage()}");
+            Log::warning("RouterOsApiGateway: gagal vlan9RouterBackup di NAS #{$nas->id} ({$nas->mikrotik_ip}:{$nas->api_port}): {$e->getMessage()}");
 
             return [];
         }

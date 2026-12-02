@@ -115,19 +115,20 @@ class OltSidecarClient
     }
 
     /**
-     * v0.10.1 Outage Engine — probe VLAN 9 BACA-SAJA (ICMP + TCP connect
-     * 7547) ke daftar IP manajemen lewat endpoint global `/net/probe`
-     * (BUKAN per-OLT). `$subnets` = subnet manajemen yang diizinkan;
+     * v0.10.1 PERBAIKAN EVALUATOR 2 — probe VLAN 9 BACA-SAJA (ICMP + TCP
+     * connect ke PORT ConnectionRequestURL modem) lewat endpoint global
+     * `/net/probe`. `$targets` = [{ip, port}, ...] (atau IP string polos →
+     * port default 7547). `$subnets` = subnet manajemen yang diizinkan;
      * sidecar menolak IP di luar itu. Pola HMAC/kirim identik read().
      *
-     * @param  array<int, string>  $ips
+     * @param  array<int, array{ip: string, port?: int}|string>  $targets
      * @param  array<int, string>  $subnets
-     * @return array<string, mixed> {success, results: {ip: {icmp_ok, tcp_ok, rtt_ms, allowed}}}
+     * @return array<string, mixed> {success, results: {ip: {icmp_ok, tcp_ok, rtt_ms, port, allowed}}}
      */
-    public function probe(array $ips, array $subnets, ?int $requestedBy = null): array
+    public function probe(array $targets, array $subnets, ?int $requestedBy = null): array
     {
         $body = json_encode([
-            'ips' => array_values($ips),
+            'targets' => array_values($targets),
             'subnets' => array_values($subnets),
             'requested_by' => $requestedBy,
         ], JSON_THROW_ON_ERROR);

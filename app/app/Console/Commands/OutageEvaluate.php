@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Tenant;
+use App\Services\Network\GenieAcsClientService;
 use App\Services\Network\OltSidecarClient;
 use App\Services\Network\Outage\IncidentCorrelator;
 use App\Services\Network\Outage\LinkStatusEvaluator;
@@ -26,7 +27,7 @@ class OutageEvaluate extends Command
         $start = microtime(true);
 
         $probe = app(RouterVlan9Probe::class);
-        $evaluator = new LinkStatusEvaluator($probe, app(OltSidecarClient::class));
+        $evaluator = new LinkStatusEvaluator($probe, app(OltSidecarClient::class), app(GenieAcsClientService::class));
         $correlator = new IncidentCorrelator($probe);
 
         $evaluated = 0;
@@ -35,6 +36,7 @@ class OutageEvaluate extends Command
         $byStatus = [];
         $probeCalls = 0;
         $probeIps = 0;
+        $crCalls = 0;
         $routerLogins = 0;
         $arpPings = 0;
 
@@ -47,6 +49,7 @@ class OutageEvaluate extends Command
             $resolved += $corr['resolved'];
             $probeCalls += $res['probe_calls'];
             $probeIps += $res['probe_ips'];
+            $crCalls += $res['cr_calls'];
             $routerLogins += $res['router_logins'];
             $arpPings += $res['arp_pings'];
             foreach ($res['by_status'] as $k => $v) {
@@ -59,7 +62,7 @@ class OutageEvaluate extends Command
         $statusStr = collect($byStatus)->map(fn ($v, $k) => "{$k}={$v}")->implode(' ');
         $this->info(
             "outage:evaluate: {$evaluated} subscription, insiden dibuka={$opened} selesai={$resolved}, {$duration}s | ".
-            "probe={$probeCalls}/{$probeIps}ip login_router={$routerLogins} arp-ping={$arpPings} | {$statusStr}"
+            "probe={$probeCalls}/{$probeIps}ip cr={$crCalls} login_router={$routerLogins} arp-ping={$arpPings} | {$statusStr}"
         );
 
         return self::SUCCESS;

@@ -421,16 +421,20 @@ def net_probe_endpoint():
     if err is not None:
         return err, code
 
-    ips = payload.get('ips')
+    # v0.10.1 PERBAIKAN EVALUATOR 2 — `targets` = [{ip, port}, ...] (port =
+    # port ConnectionRequestURL). `ips` (daftar string) tetap diterima demi
+    # kompatibilitas (port default 7547).
+    targets = payload.get('targets')
+    if targets is None:
+        targets = payload.get('ips')
     subnets = payload.get('subnets') or []
     requested_by = payload.get('requested_by')
 
-    if not isinstance(ips, list) or not isinstance(subnets, list):
-        return jsonify({'success': False, 'error': "'ips' dan 'subnets' harus berupa array"}), 400
-    if len(ips) > _NET_PROBE_MAX_IPS:
-        return jsonify({'success': False, 'error': f'Maksimum {_NET_PROBE_MAX_IPS} IP per panggilan'}), 422
+    if not isinstance(targets, list) or not isinstance(subnets, list):
+        return jsonify({'success': False, 'error': "'targets'/'ips' dan 'subnets' harus berupa array"}), 400
+    if len(targets) > _NET_PROBE_MAX_IPS:
+        return jsonify({'success': False, 'error': f'Maksimum {_NET_PROBE_MAX_IPS} target per panggilan'}), 422
 
-    ips = [str(ip) for ip in ips]
     subnets = [str(s) for s in subnets]
 
     started = time.monotonic()
@@ -439,7 +443,7 @@ def net_probe_endpoint():
     status_code = 200
 
     try:
-        results = net_probe.probe(ips, subnets)
+        results = net_probe.probe(targets, subnets)
         result_status = 'success'
         response = {'success': True, 'results': results}
     except Exception as exc:  # pragma: no cover — batas terluar, jangan diam
@@ -452,7 +456,7 @@ def net_probe_endpoint():
         audit_logger.info(json.dumps({
             'timestamp': int(time.time()),
             'operation': 'net_probe',
-            'ip_count': len(ips),
+            'target_count': len(targets),
             'requested_by': requested_by,
             'result': result_status,
             'duration_ms': duration_ms,

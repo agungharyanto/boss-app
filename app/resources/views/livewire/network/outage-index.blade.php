@@ -132,7 +132,7 @@
                             <td class="px-3 py-2">{{ $ls->customer?->name ?? 'Subscription #'.$ls->subscription_id }}</td>
                             <td class="px-3 py-2 text-gray-600">{{ $ls->status_since?->translatedFormat('d M H:i') }}</td>
                             <td class="px-3 py-2">{{ $ls->last_terminate_cause ?? '-' }}</td>
-                            <td class="px-3 py-2 text-gray-600">{{ $ls->vlan9_checked_at?->translatedFormat('d M H:i') ?? 'belum' }} ({{ $ls->vlan9_state?->label() ?? '-' }})</td>
+                            <td class="px-3 py-2 text-gray-600">{{ $ls->vlan9CheckedSummary() }}</td>
                         </tr>
                     @empty
                         <tr><td colspan="4" class="px-3 py-6 text-center text-gray-500">Tidak ada pelanggan PPPoE bermasalah.</td></tr>

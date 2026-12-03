@@ -4,7 +4,6 @@ namespace App\Console\Commands;
 
 use App\Enums\VpnAccountStatus;
 use App\Enums\VpnProtocol;
-use App\Models\OltDevice;
 use App\Models\VpnAccount;
 use App\Models\VpnWireguardNasBlock;
 use Illuminate\Console\Command;
@@ -63,23 +62,114 @@ class VpnSyncRouteFragments extends Command
     public function handle(): int
     {
         $routesDir = config('services.vpn.routes_dir');
+        $peersDir = config('services.vpn.wg_peers_dir');
+        $mgmtDir = config('services.vpn.wg_mgmt_dir');
 
-        if (! File::isDirectory($routesDir)) {
-            File::makeDirectory($routesDir, 0777, true);
+        foreach ([$routesDir, $peersDir, $mgmtDir] as $dir) {
+            if (! File::isDirectory($dir)) {
+                File::makeDirectory($dir, 0777, true);
+            }
         }
 
+        // orderBy('nas_id') so the overlap-ownership map below is
+        // deterministic: when two NAS somehow claim the same management
+        // subnet (a data error), the lower-id NAS keeps it and the higher
+        // is skipped, consistently across runs.
         $accounts = VpnAccount::query()
             ->where('protocol', VpnProtocol::WireGuard)
             ->where('status', VpnAccountStatus::Active)
             ->with('nas')
+            ->orderBy('nas_id')
             ->get();
 
+        // v0.10.1 PRASYARAT INFRA (B) — cross-NAS overlap validation.
+        // WireGuard only lets ONE peer on an interface claim a given
+        // AllowedIPs CIDR at a time (the exact mechanism behind the v0.14.x
+        // "OLT AllowedIPs Conflict" incident), so a management subnet must
+        // appear in exactly one NAS's AllowedIPs/mgmt fragment. Build the
+        // owner map first (lowest nas_id wins), then every write below
+        // consults it — never assigning a subnet to a NAS that isn't its
+        // sole owner.
+        $subnetOwner = [];
+        foreach ($accounts as $account) {
+            $nas = $account->nas;
+            if ($nas === null) {
+                continue;
+            }
+            foreach ($nas->wireguardManagementSubnets() as $mgmt) {
+                $subnet = $mgmt['subnet'];
+                if (isset($subnetOwner[$subnet]) && $subnetOwner[$subnet] !== $nas->id) {
+                    $this->warn("Subnet manajemen {$subnet} diklaim lebih dari satu NAS (NAS #{$subnetOwner[$subnet]} dan #{$nas->id}) — hanya NAS #{$subnetOwner[$subnet]} yang memakainya, NAS #{$nas->id} dilewati untuk subnet ini.");
+
+                    continue;
+                }
+                $subnetOwner[$subnet] = $nas->id;
+            }
+        }
+
+        $blocks = VpnWireguardNasBlock::query()
+            ->whereIn('nas_id', $accounts->pluck('nas_id')->unique()->all())
+            ->get()
+            ->keyBy('nas_id');
+
         $activeNasIds = [];
+        $mgmtNasIds = [];
 
         foreach ($accounts as $account) {
             $nas = $account->nas;
 
-            if ($nas === null || $nas->mikrotik_ip === null) {
+            if ($nas === null) {
+                continue;
+            }
+
+            $block = $blocks->get($nas->id);
+
+            // Only the subnets THIS NAS is the sole owner of (per the map
+            // above) — order preserved from wireguardManagementSubnets()
+            // (tr069 then olt).
+            $ownedSubnets = array_values(array_filter(
+                $nas->wireguardManagementSubnets(),
+                fn (array $mgmt): bool => ($subnetOwner[$mgmt['subnet']] ?? null) === $nas->id,
+            ));
+
+            // --- Peer AllowedIPs (node-independent; provisioned to all 3
+            // nodes identically) — rewritten from the NAS's CURRENT columns
+            // every run, so a management subnet reassigned between NAS
+            // follows its owner without a revoke-and-regenerate. The peer
+            // fragment's exact shape matches VpnProvisioningService's own
+            // write; its deletion stays owned by revoke() (not swept here).
+            if (! empty($account->public_key) && ! empty($account->internal_ip)) {
+                $allowedIps = "{$account->internal_ip}/32";
+                foreach ($ownedSubnets as $mgmt) {
+                    $allowedIps .= ', '.$mgmt['subnet'];
+                }
+
+                File::put(
+                    rtrim($peersDir, '/')."/nas-{$nas->id}.conf",
+                    '[Peer]'.PHP_EOL."PublicKey = {$account->public_key}".PHP_EOL."AllowedIPs = {$allowedIps}".PHP_EOL
+                );
+            }
+
+            // --- Management-subnet fragment (node-independent) — one line
+            // per owned subnet: "<subnet> <role> <gateway_ip>". The
+            // wireguard reconcile loop reads these to install the per-NAS
+            // reverse route + SNAT (--to-source THIS NAS's own /30 gateway,
+            // never a single global one) + FORWARD accepts.
+            $mgmtPath = rtrim($mgmtDir, '/')."/nas-{$nas->id}.conf";
+            if ($ownedSubnets !== [] && $block !== null && ! empty($block->gateway_ip)) {
+                $mgmtLines = [];
+                foreach ($ownedSubnets as $mgmt) {
+                    $mgmtLines[] = "{$mgmt['subnet']} {$mgmt['role']} {$block->gateway_ip}";
+                }
+                File::put($mgmtPath, implode(PHP_EOL, $mgmtLines).PHP_EOL);
+                $mgmtNasIds[] = $nas->id;
+            } elseif (File::exists($mgmtPath)) {
+                File::delete($mgmtPath);
+            }
+
+            // --- Route fragment (node-dependent) — needs mikrotik_ip + a
+            // detectable current node, unchanged from the original logic.
+            if ($nas->mikrotik_ip === null) {
                 continue;
             }
 
@@ -103,36 +193,21 @@ class VpnSyncRouteFragments extends Command
 
             $lines = [];
 
-            $block = VpnWireguardNasBlock::where('nas_id', $nas->id)->first();
+            // Reuse the block loaded once at the top of the loop (no
+            // re-query). gateway_ip is deliberately NOT routed here — see
+            // the v0.8.4 amendment note: FreeRADIUS reaches a NAS over
+            // plain MASQUERADE, so gateway_ip is never a routable endpoint
+            // from any consumer's side.
             if ($block !== null) {
                 $lines[] = "{$block->router_ip}/32 via {$nodeIp}";
-
-                // v0.8.4 amendment — a route to $block->gateway_ip was
-                // briefly added here (reasoning: "the per-NAS FreeRADIUS
-                // SNAT rule rewrites the NAS's source to gateway_ip, so a
-                // reply needs a route back to it"). That premise turned
-                // out to be wrong and has been REMOVED, not just
-                // undocumented — see docker/wireguard/entrypoint.sh's own
-                // docblock for the full account: the SNAT rule itself was
-                // the actual bug (it should never have rewritten to a
-                // 172.23.195.x/tunnel-side address at all — FreeRADIUS's
-                // per-NAS `clients {}` ACL only trusts 172.28.0.0/24), so
-                // it was fixed to plain MASQUERADE instead, which needs no
-                // route back to gateway_ip — FreeRADIUS's reply routes
-                // back to whichever 172.28.0.x address the WireGuard node
-                // itself masqueraded to, over ordinary boss-network
-                // routing, no special-case route required. gateway_ip
-                // itself is never a real communication endpoint from
-                // FreeRADIUS's side — nothing ever needs to route TO it.
             }
 
-            if (! empty($nas->tr069_management_subnet)) {
-                $lines[] = "{$nas->tr069_management_subnet} via {$nodeIp}";
-            }
-
-            $oltSubnet = config('services.vpn.olt_management_subnet');
-            if (! empty($oltSubnet) && OltDevice::withoutGlobalScopes()->where('nas_id', $nas->id)->exists()) {
-                $lines[] = "{$oltSubnet} via {$nodeIp}";
+            // v0.10.1 — driven by the same owned-subnet set used for the
+            // peer/mgmt fragments above, so a route only follows the node
+            // of the subnet's SOLE owner (consistent with AllowedIPs/SNAT,
+            // and no conflicting route if two NAS ever claim one subnet).
+            foreach ($ownedSubnets as $mgmt) {
+                $lines[] = "{$mgmt['subnet']} via {$nodeIp}";
             }
 
             if ($lines === []) {
@@ -152,6 +227,18 @@ class VpnSyncRouteFragments extends Command
         // active tunnel at all.
         foreach (File::glob(rtrim($routesDir, '/').'/nas-*.conf') as $existingFile) {
             if (preg_match('/nas-(\d+)\.conf$/', $existingFile, $m) && ! in_array((int) $m[1], $activeNasIds, true)) {
+                File::delete($existingFile);
+            }
+        }
+
+        // v0.10.1 — management-subnet fragments (fully owned by this
+        // command, unlike peer fragments whose deletion stays with
+        // revoke()): any mgmt/nas-*.conf for a NAS that no longer owns a
+        // management subnet this run (subnet reassigned, OLT removed, or
+        // account revoked) must go, so the wireguard reconcile loop sweeps
+        // the matching route/SNAT/FORWARD rules too.
+        foreach (File::glob(rtrim($mgmtDir, '/').'/nas-*.conf') as $existingFile) {
+            if (preg_match('/nas-(\d+)\.conf$/', $existingFile, $m) && ! in_array((int) $m[1], $mgmtNasIds, true)) {
                 File::delete($existingFile);
             }
         }

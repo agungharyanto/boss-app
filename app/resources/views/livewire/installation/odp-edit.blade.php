@@ -109,4 +109,7 @@
     </div>
 
     @livewire('network.gps-photo-capture', ['ownerType' => \App\Models\Odp::class, 'ownerId' => $odpId])
+
+    {{-- v0.10.1 Outage Engine — ikat/lepas port ODP ↔ pelanggan. --}}
+    @livewire('network.odp-port-binding-panel', ['odpId' => $odpId], key('odp-port-panel-'.$odpId))
 </div>

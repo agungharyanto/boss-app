@@ -310,4 +310,49 @@ interface RouterOsGateway
      * @return array{success: bool, message: ?string}
      */
     public function removePppoeServer(Nas $nas, string $comment): array;
+
+    /**
+     * v0.10.1 Outage Engine — READ-ONLY. Daftar lease DHCP router
+     * (`/ip/dhcp-server/lease/print`). Dipakai RouterVlan9Probe untuk
+     * mencocokkan IP CRU GenieACS / MAC manajemen ke lease bound VLAN 9.
+     * Mengembalikan [] bila router tak terjangkau (tidak melempar).
+     *
+     * @return array<int, array{address: ?string, mac: ?string, host_name: ?string, status: ?string, last_seen: ?string}>
+     */
+    public function dhcpLeases(Nas $nas): array;
+
+    /**
+     * v0.10.1 — READ-ONLY. Entri ARP (`/ip/arp/print`), opsional difilter
+     * ke satu interface (mis. `vlan9-TR069`). `complete=true` = L2 reachable.
+     * Mengembalikan [] bila router tak terjangkau.
+     *
+     * @return array<int, array{address: ?string, mac: ?string, complete: bool, interface: ?string}>
+     */
+    public function arpEntries(Nas $nas, ?string $interface = null): array;
+
+    /**
+     * v0.10.1 — READ-ONLY (policy `test`, bukan `write`). arp-ping L2 lewat
+     * `/ping ... arp-ping=yes interface=<if>`. Modem TR-069 TIDAK menjawab
+     * ICMP biasa, tapi menjawab arp-ping dari router di interface VLAN 9
+     * (fakta audit). true bila ada minimal satu balasan. false (tanpa
+     * melempar) bila tak terjangkau/ditolak.
+     */
+    public function arpPing(Nas $nas, string $ip, string $interface, int $count = 2): bool;
+
+    /**
+     * v0.10.1 PERBAIKAN EVALUATOR 2 — cadangan VLAN 9 dalam SATU sesi API
+     * (satu login per NAS per siklus) untuk kandidat yang diam di probe DAN
+     * connection request GenieACS. Dalam satu koneksi: baca
+     * `/ip/dhcp-server/lease` + `/ip/arp` (difilter $interface) SEKALI, lalu
+     * per item: resolve lease (by $item['mac'] bila ada, selain itu by
+     * $item['ip']) → lease_ip + lease_mac (MEMPELAJARI mac dari lease yang
+     * cocok); target = lease_ip ?? $item['ip']; ARP complete → up (via=arp,
+     * tanpa ping); selain itu arp-ping (count 2) SAMPAI batas $maxArpPing
+     * (via=arp-ping bila dijawab, via=none bila gagal, via=skipped bila kena
+     * batas — JANGAN dinyatakan down). [] bila router tak terjangkau.
+     *
+     * @param  array<int, array{key: int|string, mac: ?string, ip: ?string}>  $items
+     * @return array<int|string, array{up: bool, via: string, lease_ip: ?string, lease_mac: ?string}>
+     */
+    public function vlan9RouterBackup(Nas $nas, array $items, string $interface, int $maxArpPing = 20): array;
 }

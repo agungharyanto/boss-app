@@ -48,6 +48,9 @@
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Nama</th>
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Telepon</th>
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                    @unless ($referrerView)
+                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Koneksi') }}</th>
+                    @endunless
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Jatuh Tempo') }}</th>
                     <th class="px-4 py-2"></th>
                 </tr>
@@ -64,6 +67,18 @@
                         <td class="px-4 py-2">
                             <span class="px-2 py-1 text-xs rounded-full bg-gray-100">{{ $customer->status->label() }}</span>
                         </td>
+                        @unless ($referrerView)
+                            <td class="px-4 py-2">
+                                @php
+                                    $ls = $linkStateByCustomer[$customer->id] ?? null;
+                                @endphp
+                                @if ($ls)
+                                    <span class="px-2 py-1 text-xs rounded-full {{ $ls->status->badgeClasses() }}">{{ $ls->status->label() }}</span>
+                                @else
+                                    <span class="text-xs text-gray-400">—</span>
+                                @endif
+                            </td>
+                        @endunless
                         <td class="px-4 py-2 whitespace-nowrap">
                             @if ($latestInvoice)
                                 <span class="text-sm text-gray-600">{{ $latestInvoice->due_date->toDateString() }}</span>
@@ -94,7 +109,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="6" class="px-4 py-6 text-center text-gray-500">{{ __('Belum ada data pelanggan.') }}</td>
+                        <td colspan="{{ $referrerView ? 6 : 7 }}" class="px-4 py-6 text-center text-gray-500">{{ __('Belum ada data pelanggan.') }}</td>
                     </tr>
                 @endforelse
             </tbody>

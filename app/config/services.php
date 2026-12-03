@@ -134,6 +134,34 @@ return [
         'ztp_omci_activation_enabled' => (bool) env('OLT_ZTP_OMCI_ACTIVATION_ENABLED', false),
     ],
 
+    // v0.10.1 Outage Engine — penyetelan evaluator VLAN 9. Semua punya
+    // default aman; tak wajib ada di .env.
+    'outage' => [
+        // Nama interface VLAN 9 untuk arp-ping cadangan di router.
+        'vlan9_interface' => env('OUTAGE_VLAN9_INTERFACE', 'vlan9-TR069'),
+        // Status terklasifikasi (pppoe_issue/down/suspect yang punya IP)
+        // dicek ulang ke jaringan paling cepat sekali per N menit.
+        'recheck_minutes' => (int) env('OUTAGE_RECHECK_MINUTES', 15),
+        // Batas keras arp-ping ke SATU router per siklus (sisanya ditunda
+        // ke siklus berikutnya) — pengaman anti-banjir login.
+        'max_arp_ping' => (int) env('OUTAGE_MAX_ARP_PING', 20),
+        // Umur cache tabel lease per NAS (ditulis MgmtMacLearner tiap 10m).
+        'lease_cache_minutes' => (int) env('OUTAGE_LEASE_CACHE_MINUTES', 12),
+        // Sesi radacct terakhir lebih lama dari ini (dan tidak up) → unmonitored.
+        'unmonitored_after_days' => (int) env('OUTAGE_UNMONITORED_AFTER_DAYS', 7),
+        // Transisi yang saat pertama terlihat sudah down lebih lama dari ini
+        // TIDAK membuka insiden (pelanggan sudah lama offline sebelum engine).
+        'stale_down_hours' => (int) env('OUTAGE_STALE_DOWN_HOURS', 24),
+        // Maksimum IP per satu panggilan /net/probe (sidecar juga membatasi).
+        'probe_batch_size' => (int) env('OUTAGE_PROBE_BATCH_SIZE', 100),
+        // Batas keras connection request GenieACS per siklus (langkah 2);
+        // sisanya dicek siklus berikutnya — anti-banjir antrean NBI.
+        'max_connection_request' => (int) env('OUTAGE_MAX_CONNECTION_REQUEST', 20),
+        // Timeout HTTP klien ke NBI untuk connection request (NBI sendiri
+        // membatasi tunggu internal ±2s; ini hanya margin, BUKAN Sleep 90s).
+        'connection_request_timeout' => (int) env('OUTAGE_CONNECTION_REQUEST_TIMEOUT', 5),
+    ],
+
     // v0.6.2 OpenVPN provisioning — these paths are the boss-app side of
     // the vpn_pki/vpn_ccd named volumes shared with the openvpn container
     // (docker-compose.yml), NOT the openvpn container's own /etc/openvpn/*
@@ -177,6 +205,21 @@ return [
         // file here and `ip route replace`s each line, same polling-loop
         // idiom already used for peers/addresses.
         'routes_dir' => env('VPN_ROUTES_DIR', '/vpn-wg-data/routes'),
+
+        // v0.10.1 PRASYARAT INFRA (B) — sibling directory to
+        // wg_peers_dir/wg_addresses_dir/routes_dir, same shared vpn_wg_data
+        // volume. App\Console\Commands\VpnSyncRouteFragments writes one file
+        // per NAS that owns a management subnet (mgmt/nas-{id}.conf,
+        // "<subnet> <role> <gateway_ip>" per line, role tr069|olt);
+        // docker/wireguard/entrypoint.sh's reconcile loop reads these and
+        // installs the per-NAS reverse-routing route + SNAT (--to-source
+        // the OWNING NAS's own /30 gateway) + FORWARD accepts on all 3
+        // nodes. Replaces the old single-global TR069_MANAGEMENT_SUBNET/
+        // OLT_MANAGEMENT_SUBNET/WG_NAS_GATEWAY_IP env-driven blocks, which
+        // could only ever describe ONE NAS system-wide — the exact gap that
+        // left ro-hotspot's 10.1.0.0/20 SNAT'd to test-x86's hub .1 after
+        // the subnet moved NAS. See CLAUDE.md's "VPN multi-NAS" section.
+        'wg_mgmt_dir' => env('VPN_WG_MGMT_DIR', '/vpn-wg-data/mgmt'),
 
         // Port -> internal boss-network IP for the 3 WireGuard pool nodes,
         // keyed by the SAME listen port RouterOS reports as a NAS's own

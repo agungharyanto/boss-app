@@ -28,10 +28,14 @@ from logging.handlers import RotatingFileHandler
 
 from flask import Flask, jsonify, request
 
+from . import net_probe
 from .hmac_verify import verify as hmac_verify
 from .olt_queue import OltBusyError, OltSessionGuard
 from .vendors import hsgq_e04id, hsgq_g02id, zte_c300
 from .vendors.base import OltSessionError
+
+# v0.10.1 Outage Engine — batas keras jumlah IP per satu panggilan probe.
+_NET_PROBE_MAX_IPS = 100
 
 app = Flask(__name__)
 
@@ -398,6 +402,61 @@ def probe_olt(olt_device_id: int):
             'olt_device_id': olt_device_id,
             'operation': operation,
             'params': params,
+            'requested_by': requested_by,
+            'result': result_status,
+            'duration_ms': duration_ms,
+        }))
+
+    return jsonify(response), status_code
+
+
+@app.post('/net/probe')
+def net_probe_endpoint():
+    """v0.10.1 Outage Engine — probe BACA-SAJA VLAN 9 (ICMP echo + TCP
+    connect 7547) untuk daftar IP di dalam subnet manajemen yang dikirim
+    BOSS. TIDAK menyentuh OLT (tanpa OltSessionGuard). Lihat net_probe.py
+    untuk batas keras (hanya ICMP/TCP-connect, IP di luar subnet ditolak).
+    """
+    payload, err, code = _read_hmac_authenticated_payload()
+    if err is not None:
+        return err, code
+
+    # v0.10.1 PERBAIKAN EVALUATOR 2 — `targets` = [{ip, port}, ...] (port =
+    # port ConnectionRequestURL). `ips` (daftar string) tetap diterima demi
+    # kompatibilitas (port default 7547).
+    targets = payload.get('targets')
+    if targets is None:
+        targets = payload.get('ips')
+    subnets = payload.get('subnets') or []
+    requested_by = payload.get('requested_by')
+
+    if not isinstance(targets, list) or not isinstance(subnets, list):
+        return jsonify({'success': False, 'error': "'targets'/'ips' dan 'subnets' harus berupa array"}), 400
+    if len(targets) > _NET_PROBE_MAX_IPS:
+        return jsonify({'success': False, 'error': f'Maksimum {_NET_PROBE_MAX_IPS} target per panggilan'}), 422
+
+    subnets = [str(s) for s in subnets]
+
+    started = time.monotonic()
+    result_status = 'fail'
+    response = None
+    status_code = 200
+
+    try:
+        results = net_probe.probe(targets, subnets)
+        result_status = 'success'
+        response = {'success': True, 'results': results}
+    except Exception as exc:  # pragma: no cover — batas terluar, jangan diam
+        status_code = 500
+        response = {'success': False, 'error': 'internal error', 'detail': str(exc)}
+    finally:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        # Audit: HANYA jumlah (bukan daftar IP) — IP manajemen bukan rahasia
+        # tapi tak perlu dicatat; konsisten dgn kebijakan audit minimal.
+        audit_logger.info(json.dumps({
+            'timestamp': int(time.time()),
+            'operation': 'net_probe',
+            'target_count': len(targets),
             'requested_by': requested_by,
             'result': result_status,
             'duration_ms': duration_ms,

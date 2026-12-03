@@ -3,7 +3,9 @@
 namespace App\Services\Network;
 
 use App\Enums\Tr069Root;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Throwable;
 
 /**
  * Thin wrapper around genieacs-nbi's REST API — reached container-to-
@@ -141,5 +143,82 @@ class GenieAcsClientService
             'connection_request_ok' => $response->status() === 200,
             'http_status' => $response->status(),
         ];
+    }
+
+    /**
+     * v0.10.1 PERBAIKAN EVALUATOR 2 — connection request PARALEL sebagai uji
+     * liveness VLAN 9. Task = getParameterValues ringan (DeviceInfo.
+     * SerialNumber) — BACA, bukan tulis (bukan setParameterValues/reboot/
+     * preset). HTTP 200 dari NBI = perangkat Inform dalam timeout CR internal
+     * NBI (±2s, tak bisa diubah via query) = VLAN 9 UP. 202 = tak merespons
+     * (task antre) → task DIHAPUS supaya antrean GenieACS tak menumpuk untuk
+     * modem yang memang mati. $perTimeout = batas HTTP klien (NBI sendiri
+     * sudah balas dalam ±2s), BUKAN Sleep 90s ala CpeDeviceStatusSyncService.
+     *
+     * @param  array<int, array{device_id: string, root: string}>  $items
+     * @return array<string, array{up: bool, http_status: ?int}> keyed by device_id
+     */
+    public function connectionRequestProbe(array $items, int $perTimeout = 5): array
+    {
+        if ($items === []) {
+            return [];
+        }
+
+        $responses = Http::pool(function ($pool) use ($items, $perTimeout) {
+            $requests = [];
+            foreach ($items as $it) {
+                $path = '/devices/'.rawurlencode($it['device_id']).'/tasks?connection_request';
+                $requests[] = $pool->as($it['device_id'])
+                    ->baseUrl($this->baseUrl)
+                    ->timeout($perTimeout)
+                    ->post($path, [
+                        'name' => 'getParameterValues',
+                        'parameterNames' => [$it['root'].'.DeviceInfo.SerialNumber'],
+                    ]);
+            }
+
+            return $requests;
+        });
+
+        $out = [];
+        $staleTasks = [];
+        foreach ($items as $it) {
+            $id = $it['device_id'];
+            $r = $responses[$id] ?? null;
+            if (! $r instanceof Response) {
+                // ConnectionException/timeout tertangkap pool → bukan Response.
+                $out[$id] = ['up' => false, 'http_status' => null];
+
+                continue;
+            }
+            $status = $r->status();
+            $out[$id] = ['up' => $status === 200, 'http_status' => $status];
+            if ($status !== 200) {
+                $taskId = $r->json('_id');
+                if (is_string($taskId) && $taskId !== '') {
+                    $staleTasks[] = $taskId;
+                }
+            }
+        }
+
+        foreach ($staleTasks as $taskId) {
+            $this->deleteTask($taskId);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Hapus task NBI (cleanup best-effort — bukan write ke perangkat).
+     * Dipakai connectionRequestProbe() untuk membuang task getParameterValues
+     * yang mengantre (perangkat offline) agar antrean GenieACS tak menumpuk.
+     */
+    public function deleteTask(string $taskId): void
+    {
+        try {
+            Http::baseUrl($this->baseUrl)->timeout(5)->delete('/tasks/'.rawurlencode($taskId));
+        } catch (Throwable $e) {
+            // Best-effort; task akan kedaluwarsa sendiri saat Inform berikutnya.
+        }
     }
 }

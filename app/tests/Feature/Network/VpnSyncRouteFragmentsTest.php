@@ -26,18 +26,25 @@ class VpnSyncRouteFragmentsTest extends TestCase
 
     private string $routesDir;
 
+    private string $peersDir;
+
+    private string $mgmtDir;
+
     protected function setUp(): void
     {
         parent::setUp();
 
         $this->wgDataDir = sys_get_temp_dir().'/vpn-wg-data-test-'.uniqid();
         $this->routesDir = "{$this->wgDataDir}/routes";
+        $this->peersDir = "{$this->wgDataDir}/peers";
+        $this->mgmtDir = "{$this->wgDataDir}/mgmt";
 
         File::makeDirectory($this->wgDataDir, 0777, true);
 
         config([
             'services.vpn.routes_dir' => $this->routesDir,
-            'services.vpn.wg_peers_dir' => "{$this->wgDataDir}/peers",
+            'services.vpn.wg_peers_dir' => $this->peersDir,
+            'services.vpn.wg_mgmt_dir' => $this->mgmtDir,
             'services.vpn.wireguard_node_ips' => [
                 51820 => '172.28.0.11',
                 51821 => '172.28.0.4',
@@ -85,6 +92,153 @@ class VpnSyncRouteFragmentsTest extends TestCase
     private function fragmentPath(Nas $nas): string
     {
         return "{$this->routesDir}/nas-{$nas->id}.conf";
+    }
+
+    private function peerPath(Nas $nas): string
+    {
+        return "{$this->peersDir}/nas-{$nas->id}.conf";
+    }
+
+    private function mgmtPath(Nas $nas): string
+    {
+        return "{$this->mgmtDir}/nas-{$nas->id}.conf";
+    }
+
+    /**
+     * @param  array<int, array{subnet: string, role?: string}>  $mgmt
+     */
+    private function makeWgNas(?string $tr069, string $internalIp, string $gatewayIp, string $publicKey, bool $withOlt = false): Nas
+    {
+        $nas = Nas::factory()->provisioned()->create(['tr069_management_subnet' => $tr069]);
+        $account = VpnAccount::factory()->create([
+            'nas_id' => $nas->id, 'protocol' => 'wireguard', 'status' => VpnAccountStatus::Active,
+            'username' => "nas-{$nas->id}", 'public_key' => $publicKey, 'internal_ip' => $internalIp,
+        ]);
+        VpnWireguardNasBlock::factory()->create([
+            'nas_id' => $nas->id, 'vpn_server_id' => $account->vpn_server_id,
+            'gateway_ip' => $gatewayIp, 'router_ip' => $internalIp,
+        ]);
+        if ($withOlt) {
+            OltDevice::factory()->create(['nas_id' => $nas->id]);
+        }
+
+        return $nas;
+    }
+
+    // --- v0.10.1 PRASYARAT INFRA (B) — AllowedIPs follows nas columns ---
+
+    public function test_rewrites_peer_allowed_ips_from_tr069_column(): void
+    {
+        $nas = $this->makeWgNas('10.1.0.0/20', '172.23.195.6', '172.23.195.5', 'pubkey-ro');
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        $peer = File::get($this->peerPath($nas));
+        $this->assertStringContainsString('PublicKey = pubkey-ro', $peer);
+        $this->assertStringContainsString('AllowedIPs = 172.23.195.6/32, 10.1.0.0/20', $peer);
+        // No OLT for this NAS — must not appear.
+        $this->assertStringNotContainsString('10.168.100.0/24', $peer);
+    }
+
+    public function test_rewrites_peer_allowed_ips_with_olt_subnet_only_when_nas_has_an_olt(): void
+    {
+        $nas = $this->makeWgNas(null, '172.23.195.2', '172.23.195.1', 'pubkey-x86', withOlt: true);
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        $peer = File::get($this->peerPath($nas));
+        $this->assertStringContainsString('AllowedIPs = 172.23.195.2/32, 10.168.100.0/24', $peer);
+        $this->assertStringNotContainsString('10.1.0.0/20', $peer);
+    }
+
+    /**
+     * The core of this sprint: a TR-069 subnet reassigned from NAS#1 to
+     * NAS#3 (as happened live for 10.1.0.0/20) must leave NAS#1's peer
+     * AllowedIPs and appear on NAS#3's — without any revoke/reprovision,
+     * purely from the DB columns on each sync. Simulates the stale starting
+     * state (NAS#1's fragment still claiming it) to prove it's rewritten
+     * away, not just that NAS#3 gains it.
+     */
+    public function test_a_tr069_subnet_moved_between_nas_follows_its_owner_in_allowed_ips(): void
+    {
+        // NAS#1 (x86): used to own 10.1.0.0/20, now tr069 NULL (OLT only).
+        $nas1 = $this->makeWgNas(null, '172.23.195.2', '172.23.195.1', 'pubkey-x86', withOlt: true);
+        // NAS#3 (ro-hotspot): now owns 10.1.0.0/20.
+        $nas3 = $this->makeWgNas('10.1.0.0/20', '172.23.195.6', '172.23.195.5', 'pubkey-ro');
+
+        // Stale on-disk state from before the move: NAS#1's peer still
+        // claims 10.1.0.0/20 (exactly the live bug).
+        File::makeDirectory($this->peersDir, 0777, true);
+        File::put(
+            $this->peerPath($nas1),
+            "[Peer]\nPublicKey = pubkey-x86\nAllowedIPs = 172.23.195.2/32, 10.1.0.0/20, 10.168.100.0/24\n"
+        );
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        $peer1 = File::get($this->peerPath($nas1));
+        $peer3 = File::get($this->peerPath($nas3));
+
+        // NAS#1 no longer claims the moved subnet (keeps its own OLT one).
+        $this->assertStringNotContainsString('10.1.0.0/20', $peer1);
+        $this->assertStringContainsString('AllowedIPs = 172.23.195.2/32, 10.168.100.0/24', $peer1);
+        // NAS#3 now claims it.
+        $this->assertStringContainsString('AllowedIPs = 172.23.195.6/32, 10.1.0.0/20', $peer3);
+    }
+
+    // --- Management-subnet fragments (per-NAS SNAT source of truth) ---
+
+    public function test_writes_mgmt_fragment_with_tr069_role_and_owning_nas_gateway(): void
+    {
+        $nas = $this->makeWgNas('10.1.0.0/20', '172.23.195.6', '172.23.195.5', 'pubkey-ro');
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        $mgmt = trim(File::get($this->mgmtPath($nas)));
+        $this->assertSame('10.1.0.0/20 tr069 172.23.195.5', $mgmt);
+    }
+
+    public function test_writes_mgmt_fragment_with_olt_role_when_nas_has_an_olt(): void
+    {
+        $nas = $this->makeWgNas(null, '172.23.195.2', '172.23.195.1', 'pubkey-x86', withOlt: true);
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        $mgmt = trim(File::get($this->mgmtPath($nas)));
+        $this->assertSame('10.168.100.0/24 olt 172.23.195.1', $mgmt);
+    }
+
+    public function test_mgmt_fragment_is_removed_when_the_nas_no_longer_owns_any_subnet(): void
+    {
+        $nas = $this->makeWgNas(null, '172.23.195.2', '172.23.195.1', 'pubkey-x86');
+        File::makeDirectory($this->mgmtDir, 0777, true);
+        File::put($this->mgmtPath($nas), "10.1.0.0/20 tr069 172.23.195.1\n");
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        $this->assertFileDoesNotExist($this->mgmtPath($nas));
+    }
+
+    /**
+     * WireGuard only lets ONE peer claim a given AllowedIPs CIDR — a
+     * management subnet claimed by two NAS (a data error) must land on
+     * exactly one (lowest nas_id), never both.
+     */
+    public function test_an_overlapping_management_subnet_is_assigned_to_only_the_lowest_nas(): void
+    {
+        $nasA = $this->makeWgNas('10.1.0.0/20', '172.23.195.2', '172.23.195.1', 'pubkey-a');
+        $nasB = $this->makeWgNas('10.1.0.0/20', '172.23.195.6', '172.23.195.5', 'pubkey-b');
+
+        $this->artisan('vpn:sync-route-fragments')->assertSuccessful();
+
+        // Lower id (nasA) keeps it, both in AllowedIPs and the mgmt fragment.
+        $this->assertStringContainsString('10.1.0.0/20', File::get($this->peerPath($nasA)));
+        $this->assertFileExists($this->mgmtPath($nasA));
+        $this->assertStringContainsString('10.1.0.0/20 tr069', File::get($this->mgmtPath($nasA)));
+
+        // Higher id (nasB) must NOT also claim it.
+        $this->assertStringNotContainsString('10.1.0.0/20', File::get($this->peerPath($nasB)));
+        $this->assertFileDoesNotExist($this->mgmtPath($nasB));
     }
 
     public function test_writes_router_and_tr069_subnet_lines_for_an_active_nas(): void

@@ -173,11 +173,18 @@ class VpnScriptService
             // which NAS was asking). provision() guarantees a block exists
             // for any account that reaches this point (wireGuardScriptOrThrow()
             // only proceeds when $justProvisioned is true, i.e. provision()
-            // just ran), so this is never null in practice — still gated
-            // on tr069_management_subnet, same reasoning as before (only
-            // needed when this NAS actually uses MASQUERADE-based reverse
-            // routing).
-            $account->nas->tr069_management_subnet !== null
+            // just ran), so this is never null in practice.
+            //
+            // v0.10.1 PRASYARAT INFRA (B) — gated on hasWireguardManagementSubnet()
+            // (tr069 OR a registered-OLT subnet), NOT tr069_management_subnet
+            // alone. A NAS like test-x86-bajastu (tr069 NULL but 3 OltDevices)
+            // genuinely needs its own gateway /32 in the router peer's
+            // allowed-address too, so the OLT reverse-routing traffic
+            // MASQUERADEd onto that address isn't dropped by WireGuard's own
+            // cryptokey routing — the old tr069-only gate silently dropped
+            // it from a regenerated script, breaking OLT SNMP after any
+            // re-provision.
+            $account->nas->hasWireguardManagementSubnet()
                 ? VpnWireguardNasBlock::where('nas_id', $account->nas_id)->value('gateway_ip')
                 : null,
         );

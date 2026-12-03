@@ -1,0 +1,65 @@
+<?php
+
+namespace Tests\Support;
+
+use App\Services\Network\GenieAcsClientService;
+
+/**
+ * v0.10.1 PERBAIKAN EVALUATOR 2 — fake GenieACS NBI untuk test evaluator.
+ * Tak menyentuh jaringan. `queryDevices()` mengembalikan ConnectionRequestURL
+ * per device dari $cru; `connectionRequestProbe()` mengembalikan up/down per
+ * device dari $crUp dan menghitung panggilan.
+ */
+class FakeGenieAcsClientService extends GenieAcsClientService
+{
+    /** @var array<string, array{ip: string, port: int}>  device_id => CRU */
+    public array $cru = [];
+
+    /** @var array<string, bool>  device_id => up (connection request 200) */
+    public array $crUp = [];
+
+    /** device_id yang pernah diminta connection request. @var array<int, string> */
+    public array $crRequested = [];
+
+    public int $crCalls = 0;
+
+    public function __construct()
+    {
+        // Sengaja TIDAK memanggil parent (tak butuh baseUrl/config untuk fake).
+    }
+
+    public function queryDevices(array $mongoQuery, array $projection = []): array
+    {
+        $ids = $mongoQuery['_id']['$in'] ?? (isset($mongoQuery['_id']) ? [$mongoQuery['_id']] : []);
+        $out = [];
+        foreach ($ids as $id) {
+            $cru = $this->cru[$id] ?? null;
+            $device = ['_id' => $id];
+            if ($cru !== null) {
+                $url = 'http://'.$cru['ip'].':'.$cru['port'].'/';
+                $device['InternetGatewayDevice'] = [
+                    'ManagementServer' => [
+                        'ConnectionRequestURL' => ['_value' => $url],
+                    ],
+                ];
+            }
+            $out[] = $device;
+        }
+
+        return $out;
+    }
+
+    public function connectionRequestProbe(array $items, int $perTimeout = 5): array
+    {
+        $this->crCalls += count($items);
+        $out = [];
+        foreach ($items as $it) {
+            $id = $it['device_id'];
+            $this->crRequested[] = $id;
+            $up = $this->crUp[$id] ?? false;
+            $out[$id] = ['up' => $up, 'http_status' => $up ? 200 : 202];
+        }
+
+        return $out;
+    }
+}

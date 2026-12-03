@@ -48,6 +48,8 @@ use App\Livewire\Network\FiberNodeIndex;
 use App\Livewire\Network\FiberTopologyMap;
 use App\Livewire\Network\HotspotPackageIndex;
 use App\Livewire\Network\MonitoringIndex;
+use App\Livewire\Network\OutageIndex;
+use App\Livewire\Network\OutageSettings;
 use App\Livewire\Network\NasIndex;
 use App\Livewire\Network\NetworkProfileGroupIndex;
 use App\Livewire\Network\OdpRouteCheck;
@@ -404,6 +406,10 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
     // tenant/reseller data, so this deliberately sits outside the
     // reseller.context group.
     Route::get('/monitoring', MonitoringIndex::class)->name('monitoring.index');
+
+    // v0.10.1 Outage Engine — halaman Gangguan + pengaturan per tenant.
+    Route::get('/outage', OutageIndex::class)->name('outage.index');
+    Route::get('/settings/outage', OutageSettings::class)->name('settings.outage');
 });
 
 // v0.9.2 — Referrer self-service portal, deliberately its own route group

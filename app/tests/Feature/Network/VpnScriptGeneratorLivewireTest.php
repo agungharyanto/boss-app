@@ -4,6 +4,7 @@ namespace Tests\Feature\Network;
 
 use App\Livewire\Network\VpnScriptGenerator;
 use App\Models\Nas;
+use App\Models\OltDevice;
 use App\Models\Reseller;
 use App\Models\Tenant;
 use App\Models\User;
@@ -364,6 +365,37 @@ class VpnScriptGeneratorLivewireTest extends TestCase
         $this->assertStringContainsString('/ip route add dst-address=172.28.0.224/27 gateway=boss-vpn-wireguard comment="boss-vpn-infra-block-route"', $script);
         $this->assertStringContainsString('allowed-address=172.28.0.224/27 ', $script);
         $this->assertStringNotContainsString('172.23.200.1/32', $script);
+    }
+
+    /**
+     * v0.10.1 PRASYARAT INFRA (B) — a NAS with NO tr069_management_subnet
+     * but a registered OLT (test-x86-bajastu's real shape: tr069 NULL, 3
+     * OltDevices) STILL needs its own /30 gateway /32 in the router peer's
+     * allowed-address, so OLT reverse-routing traffic MASQUERADEd onto that
+     * address isn't dropped by WireGuard's cryptokey routing. The old
+     * tr069-only gate silently dropped it from a regenerated script.
+     */
+    public function test_wireguard_script_for_an_olt_only_nas_still_gets_the_gateway_32(): void
+    {
+        config(['services.vpn.olt_management_subnet' => '10.168.100.0/24']);
+        $this->fakeWireGuard();
+        $tenant = Tenant::factory()->create();
+        $nas = Nas::factory()->create(['tenant_id' => $tenant->id, 'tr069_management_subnet' => null]);
+        OltDevice::factory()->create(['nas_id' => $nas->id]);
+        $server = VpnServer::factory()->create(['protocol' => 'wireguard', 'subnet_cidr' => '172.23.200.0/29']);
+        $server->provisionIpPool();
+
+        $component = Livewire::actingAs($this->admin($tenant))
+            ->test(VpnScriptGenerator::class)
+            ->set('selectedNasId', $nas->id)
+            ->set('routerOsVersion', '7')
+            ->set('vpnProtocol', 'wireguard')
+            ->call('generateVpn')
+            ->assertHasNoErrors();
+
+        $script = $component->get('generatedScript');
+        $this->assertNotNull($script);
+        $this->assertStringContainsString('allowed-address=172.28.0.224/27,172.23.200.1/32', $script);
     }
 
     public function test_generating_radius_script_never_touches_nas_api_credentials(): void

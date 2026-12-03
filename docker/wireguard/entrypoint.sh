@@ -4,6 +4,19 @@ set -euo pipefail
 WG_DIR=/etc/wireguard
 PEERS_DIR="$WG_DIR/peers"
 ADDRESSES_DIR="$WG_DIR/addresses"
+# v0.10.1 PRASYARAT INFRA (B) — per-NAS management-subnet fragments written
+# by App\Console\Commands\VpnSyncRouteFragments (boss-app side,
+# /vpn-wg-data/mgmt). One file per NAS that owns a management subnet, each
+# line "<subnet> <role> <gateway_ip>" (role tr069|olt). The reconcile loop
+# below installs the per-NAS reverse route + SNAT (--to-source the OWNING
+# NAS's own /30 gateway) + FORWARD accepts from these — replacing the old
+# single-global TR069_MANAGEMENT_SUBNET/OLT_MANAGEMENT_SUBNET/
+# WG_NAS_GATEWAY_IP env blocks, which could only ever describe ONE NAS.
+MGMT_DIR="$WG_DIR/mgmt"
+# A custom `ip route ... proto` tag so the reconcile loop can sweep its OWN
+# management routes (dev wg0) without touching the kernel-added connected
+# route for each /30 address, or any unrelated route.
+MGMT_ROUTE_PROTO=177
 
 : "${WG_LISTEN_PORT:?WG_LISTEN_PORT must be set}"
 : "${WG_SUBNET_CIDR:?WG_SUBNET_CIDR must be set}"                  # e.g. 172.23.195.0/24
@@ -22,38 +35,36 @@ ADDRESSES_DIR="$WG_DIR/addresses"
 # out of the required-vars list above rather than actively rejected, so a
 # server that hasn't cleaned up its old .env yet doesn't fail to boot.
 #
-# WG_NAS_GATEWAY_IP — deliberately optional, SAME "one NAS only, static/
-# manual, known limitation" posture as TR069_MANAGEMENT_GATEWAY/
-# OLT_MANAGEMENT_GATEWAY below. Needed for the MASQUERADE `--to-source`
-# fix (see the POSTROUTING block further down) — with per-NAS gateways,
-# plain `-j MASQUERADE` (no explicit source) is ambiguous the moment wg0
-# carries more than one address, so this pins it to the ONE NAS whose
-# TR069/OLT reverse routing is actually configured right now. A genuinely
-# multi-NAS-aware version of this (matching destination subnet to the
-# correct NAS's own gateway automatically) is NOT built here — flagged
-# as a real generalization gap, not silently hardcoded without a trace.
+# v0.10.1 PRASYARAT INFRA (B) — WG_NAS_GATEWAY_IP / TR069_MANAGEMENT_SUBNET
+# / OLT_MANAGEMENT_SUBNET are now UNUSED by this script (superseded by the
+# per-NAS $MGMT_DIR fragments — see the reconcile loop). Still read here
+# (default empty) so a server whose old .env still sets them doesn't fail,
+# same harmless-leftover posture as WG_SUBNET_NETWORK_ADDR above. Each
+# NAS's own management subnet + /30 gateway now comes from its fragment,
+# so a second NAS with its own TR069/OLT subnet is handled correctly, not
+# just the single one these globals could ever name.
 WG_NAS_GATEWAY_IP="${WG_NAS_GATEWAY_IP:-}"
-# v0.7.3 — Connection Request routing. Deliberately optional (unset/empty
-# skips the exception below entirely) — not every deployment has a NAS with
-# tr069_management_subnet configured yet. GENIEACS_CWMP_INTERNAL_IP/
-# GENIEACS_NBI_INTERNAL_IP must be pinned static IPs (docker-compose.yml),
-# same "must not silently drift on container recreation" reasoning as
-# FREERADIUS_INTERNAL_IP.
 TR069_MANAGEMENT_SUBNET="${TR069_MANAGEMENT_SUBNET:-}"
+OLT_MANAGEMENT_SUBNET="${OLT_MANAGEMENT_SUBNET:-}"
+
+# STILL USED — GENIEACS_CWMP_INTERNAL_IP/GENIEACS_NBI_INTERNAL_IP scope the
+# FORWARD accept for a tr069-role management subnet to only those two pinned
+# /32s; INFRA_TUNNEL_BLOCK_CIDR is the FORWARD accept source for an olt-role
+# subnet (and the base block allowlist above + the FreeRADIUS SNAT in the
+# loop). Must be pinned static IPs (docker-compose.yml), same "must not
+# silently drift on container recreation" reasoning as FREERADIUS_INTERNAL_IP.
 GENIEACS_CWMP_INTERNAL_IP="${GENIEACS_CWMP_INTERNAL_IP:-}"
 GENIEACS_NBI_INTERNAL_IP="${GENIEACS_NBI_INTERNAL_IP:-}"
-
-# v0.8.1 — LibreNMS OLT SNMP polling. Same "deliberately optional, static/
-# manual, one subnet only" posture as TR069_MANAGEMENT_SUBNET above — added
-# ALONGSIDE it, never replacing or modifying that block (see below). Unlike
-# the GenieACS exception (scoped to 2 specific service /32s),
-# INFRA_TUNNEL_BLOCK_CIDR is used as the source here — the whole point of
-# the v0.8.1 reserved /27 is that a new module (LibreNMS today, something
-# else later) inside that block doesn't need its own entrypoint.sh edit.
-OLT_MANAGEMENT_SUBNET="${OLT_MANAGEMENT_SUBNET:-}"
 INFRA_TUNNEL_BLOCK_CIDR="${INFRA_TUNNEL_BLOCK_CIDR:-}"
+# v0.10.1 Outage Engine — olt-sidecar mem-probe VLAN 9 (ICMP/TCP-connect)
+# lewat tunnel, jadi ia butuh FORWARD ke subnet tr069 persis seperti
+# genieacs-cwmp/nbi. Ditambahkan ke sumber role tr069 di loop reconcile.
+# (.231 memang sudah di dalam INFRA_TUNNEL_BLOCK_CIDR, jadi SNAT reverse +
+# base-block FORWARD sudah mencakupnya; yang kurang hanya FORWARD role
+# tr069 yang sengaja sempit ke genieacs saja.)
+OLT_SIDECAR_INTERNAL_IP="${OLT_SIDECAR_INTERNAL_IP:-}"
 
-mkdir -p "$PEERS_DIR" "$ADDRESSES_DIR"
+mkdir -p "$PEERS_DIR" "$ADDRESSES_DIR" "$MGMT_DIR"
 
 # Server keypair persists on the shared vpn_wg_data volume (also mounted
 # into boss-app) — generated once, unlike wg0 itself which is re-created
@@ -89,7 +100,7 @@ mkdir -p "$PEERS_DIR" "$ADDRESSES_DIR"
 # EACCES before ever reaching the (already 0777) peers/ directory.
 chmod 0755 "$WG_DIR"
 chmod 0644 "$WG_DIR/server_private.key" "$WG_DIR/server_public.key"
-chmod -R 0777 "$PEERS_DIR" "$ADDRESSES_DIR"
+chmod -R 0777 "$PEERS_DIR" "$ADDRESSES_DIR" "$MGMT_DIR"
 
 SERVER_PRIVATE_KEY=$(cat "$WG_DIR/server_private.key")
 
@@ -147,159 +158,26 @@ iptables -A FORWARD -o wg0 -d "$WG_SUBNET_CIDR" -m state --state ESTABLISHED,REL
 # its originally-provisioned node — see CoaService's own docblock.
 iptables -A FORWARD -i eth0 -o wg0 -s "$FREERADIUS_INTERNAL_IP" -j ACCEPT
 
-# v0.7.3 — GenieACS Connection Request into a NAS's TR-069 management
-# subnet (e.g. test-x86-bajastu's 10.1.0.0/20, confirmed for real via
-# direct RouterOS API query — see CLAUDE.md "GenieACS Vendor Parameter
-# Mapping"). Deliberately scoped to ONLY genieacs-cwmp/genieacs-nbi's own
-# pinned source IPs, never a wider boss-network allow — this is an
-# addition to the existing hub-and-spoke allowlist above, not a
-# replacement; the FreeRADIUS rules above are untouched. Static per-NAS
-# subnet only (no per-account dynamic sync yet, known limitation — see
-# CLAUDE.md): if this NAS's WireGuard account ever moves to a different
-# pool node, this same rule (baked into the shared entrypoint.sh image)
-# applies identically on whichever node it lands on, so no per-node
-# tracking is needed for THAT part — but genieacs-cwmp/genieacs-nbi's own
-# route to reach this subnet (added manually, not by this script) still
-# points at a specific node's boss-network IP and needs updating by hand
-# if the account moves.
-if [ -n "$TR069_MANAGEMENT_SUBNET" ]; then
-    # Found missing 2026-08-19, during the Connection Request (v0.7.3)
-    # investigation: AllowedIPs on the peer entry only governs WireGuard's
-    # own cryptokey routing (which peer to encrypt for / which decrypted
-    # source to accept) — it does NOT, by itself, make the KERNEL choose
-    # wg0 as the outbound interface for a packet destined into
-    # $TR069_MANAGEMENT_SUBNET. Without this explicit route, genieacs-nbi's
-    # connection_request packets never even reached this node's -o wg0
-    # iptables rules above (confirmed via tcpdump + iptables counters: the
-    # packet arrived on eth0 with the exact right src/dst, but 0 hits on
-    # every -o wg0 rule, all matching the FORWARD DROP policy instead,
-    # because the kernel's routing decision picked eth0's default route,
-    # never wg0, before iptables was even consulted). `replace`, not `add`
-    # — wg0 is recreated fresh every container start (see the comment
-    # above `ip link add dev wg0`), so this must be idempotent across a
-    # plain `docker restart` reusing the same netns, same reasoning as the
-    # genieacs entrypoint's own `ip route replace` for the mirror route on
-    # the genieacs-cwmp/genieacs-nbi side.
-    #
-    # v0.8.1 — RESTORED after a full OSPF rollback (see CLAUDE.md's
-    # "OSPF Dynamic Routing" section: the OSPF experiment briefly removed
-    # this line in favor of a FRR-sidecar-managed static route, then was
-    # abandoned in favor of the simpler fragment+reconcile mechanism
-    # below — this line is transient too, about to be replaced again by
-    # that mechanism reading from $ROUTES_DIR instead of this fixed env
-    # var, in the same sprint).
-    ip route replace "$TR069_MANAGEMENT_SUBNET" dev wg0
-
-    if [ -n "$GENIEACS_CWMP_INTERNAL_IP" ]; then
-        iptables -A FORWARD -i eth0 -o wg0 -s "$GENIEACS_CWMP_INTERNAL_IP" -d "$TR069_MANAGEMENT_SUBNET" -j ACCEPT
-    fi
-    if [ -n "$GENIEACS_NBI_INTERNAL_IP" ]; then
-        iptables -A FORWARD -i eth0 -o wg0 -s "$GENIEACS_NBI_INTERNAL_IP" -d "$TR069_MANAGEMENT_SUBNET" -j ACCEPT
-    fi
-    iptables -A FORWARD -o eth0 -i wg0 -s "$TR069_MANAGEMENT_SUBNET" -m state --state ESTABLISHED,RELATED -j ACCEPT
-fi
-
-# v0.8.1 — LibreNMS SNMP polling into a NAS's OLT management subnet (e.g.
-# test-x86-bajastu's 10.168.100.0/24, found to be genuinely unroutable from
-# librenms-dispatcher at all — see CLAUDE.md "LibreNMS OLT Onboarding" for
-# the full diagnosis). Deliberately a SEPARATE if-block from the
-# TR069_MANAGEMENT_SUBNET one above, not a merge/generalization of it — the
-# two subnets are independent per-NAS values (this same NAS has BOTH a
-# 10.1.0.0/20 CPE subnet and a 10.168.100.0/24 OLT subnet, and either one
-# can be set without the other), and the whole point of Tahap 4 was to add
-# to this file incrementally without touching what already works.
+# v0.10.1 PRASYARAT INFRA (B) — the per-NAS management-subnet routing
+# (TR-069 GenieACS Connection Request + OLT LibreNMS SNMP) that used to
+# live here as THREE single-global env-driven blocks
+# (TR069_MANAGEMENT_SUBNET / OLT_MANAGEMENT_SUBNET + a REVERSE_NAT_TARGET
+# pinned to the single WG_NAS_GATEWAY_IP) is GONE — moved into the
+# reconcile loop below, driven per-NAS by $MGMT_DIR fragments. The old env
+# blocks could only ever describe ONE NAS system-wide: the moment a TR-069
+# subnet moved to a different NAS (10.1.0.0/20 from test-x86 to ro-hotspot),
+# the SNAT kept rewriting it to test-x86's hub .1 and the owning router
+# dropped it. Each NAS now SNATs its own subnet to its OWN /30 gateway.
+# GENIEACS_CWMP_INTERNAL_IP / GENIEACS_NBI_INTERNAL_IP / INFRA_TUNNEL_BLOCK_CIDR
+# are still read (above / in the loop) for the FORWARD source scoping;
+# TR069_MANAGEMENT_SUBNET / OLT_MANAGEMENT_SUBNET / WG_NAS_GATEWAY_IP are
+# now UNUSED here (harmless to leave in .env, same posture as
+# WG_SUBNET_NETWORK_ADDR).
 #
-# Source is INFRA_TUNNEL_BLOCK_CIDR (the whole reserved /27), not 2
-# individual /32s the way the GenieACS exception above does — this is the
-# actual point of the v0.8.1 redesign: a future module sharing this same
-# block doesn't need its own entrypoint.sh edit to reach a configured
-# management subnet, only a free IP inside the block (see
-# MikrotikScriptGenerator::wireGuardScript()'s docblock for the router-side
-# half of this same reasoning).
-#
-# KNOWN LIMITATION, same class as TR069_MANAGEMENT_SUBNET's own: the
-# MASQUERADE below (see the POSTROUTING block further down) rewrites the
-# real source IP to this node's own wg0 gateway address before the packet
-# crosses the tunnel — the router's allowed-address only accepts that
-# rewritten address ($vpnNodeTunnelIp) when VpnScriptService adds it, which
-# currently only happens when nas.tr069_management_subnet is set (see
-# VpnScriptService::wireGuardScriptOrThrow()). For test-x86-bajastu this is
-# already true (it has both subnets configured), so this works end-to-end
-# today — but a FUTURE NAS with an OLT subnet and NO TR069 subnet would NOT
-# get $vpnNodeTunnelIp in allowed-address, and this MASQUERADEd traffic
-# would be silently dropped by WireGuard's own cryptokey routing. Not fixed
-# here — doing so properly needs a real nas.olt_management_subnet column
-# (this env var is a single global value, same one-subnet-only limitation
-# TR069_MANAGEMENT_SUBNET already has), out of scope for this incremental
-# container-side change.
-if [ -n "$OLT_MANAGEMENT_SUBNET" ] && [ -n "$INFRA_TUNNEL_BLOCK_CIDR" ]; then
-    # v0.8.1 — RESTORED after a full OSPF rollback, same as the
-    # TR069_MANAGEMENT_SUBNET block above (same "transient, about to be
-    # replaced by fragment+reconcile" note applies here too).
-    ip route replace "$OLT_MANAGEMENT_SUBNET" dev wg0
-
-    iptables -A FORWARD -i eth0 -o wg0 -s "$INFRA_TUNNEL_BLOCK_CIDR" -d "$OLT_MANAGEMENT_SUBNET" -j ACCEPT
-    iptables -A FORWARD -o eth0 -i wg0 -s "$OLT_MANAGEMENT_SUBNET" -m state --state ESTABLISHED,RELATED -j ACCEPT
-fi
-
+# Flush nat POSTROUTING once at boot (clears any stale rules from a prior
+# `docker restart` reusing the same netns); the reconcile loop re-adds both
+# the per-NAS FreeRADIUS SNAT and the per-NAS management SNAT every cycle.
 iptables -t nat -F POSTROUTING
-
-# v0.8.1 — REVERSE_NAT_TARGET: plain `-j MASQUERADE` (no explicit source)
-# picks "whatever address the outgoing interface currently has" —
-# unambiguous through v0.8.0 (wg0 only ever had ONE address), no longer
-# safe now that wg0 can carry several (one /30 gateway per NAS, see
-# $ADDRESSES_DIR below).
-#
-# REAL BUG found deploying this for the first time, not just reasoned
-# about: `--to-source` is an SNAT-target option, MASQUERADE doesn't accept
-# it at all — `iptables -j MASQUERADE --to-source ...` fails outright
-# ("unknown option") and crash-loops the container (set -euo pipefail
-# exits the whole script on that one failed command). The fix isn't
-# "add an argument to MASQUERADE", it's switching the TARGET itself to
-# SNAT when a specific source is known.
-#
-# v0.8.4 — STILL pinned to the single global WG_NAS_GATEWAY_IP, used
-# below ONLY for the TR069/OLT management-subnet rules now (the
-# FreeRADIUS rule this variable used to also drive is generated
-# per-NAS inside the reconcile loop instead — see that loop's own
-# comment for the real production bug this fixes). TR069_MANAGEMENT_
-# SUBNET/OLT_MANAGEMENT_SUBNET are themselves single global env vars,
-# not per-NAS fragments the way addresses/peers/routes are — there is
-# only ever ONE NAS's management subnet configured system-wide at a
-# time by design (see those vars' own "one subnet only, static/manual"
-# docblocks above), so a single pinned gateway is CORRECT as long as it
-# points at the SAME NAS those subnet vars describe (true today: both
-# are configured for test-x86-bajastu). This remains a real, documented
-# generalization gap for the day a SECOND NAS gets its own TR069/OLT
-# management subnet configured — fixing that properly needs actual
-# per-NAS `nas.tr069_management_subnet`/`nas.olt_management_subnet`
-# fragments (a genuinely new mechanism, not something to retrofit as a
-# side effect of the FreeRADIUS fix) — not built here, same class of
-# "single NAS only, documented, not yet generalized" limitation as
-# everywhere else in this file. Falls back to plain MASQUERADE when
-# WG_NAS_GATEWAY_IP is unset, same transitional-safety-net reasoning as
-# before.
-REVERSE_NAT_TARGET=(-j MASQUERADE)
-if [ -n "$WG_NAS_GATEWAY_IP" ]; then
-    REVERSE_NAT_TARGET=(-j SNAT --to-source "$WG_NAS_GATEWAY_IP")
-fi
-
-if [ -n "$TR069_MANAGEMENT_SUBNET" ]; then
-    # Masquerade genieacs's real boss-network IP into this node's own
-    # tun-side identity — the NAS never needs a route back to
-    # boss-network's 172.28.0.0/24 (which would leak internal topology),
-    # only to this node's own already-known wg0 gateway.
-    iptables -t nat -A POSTROUTING -o wg0 -d "$TR069_MANAGEMENT_SUBNET" "${REVERSE_NAT_TARGET[@]}"
-fi
-
-# v0.8.1 — same MASQUERADE reasoning as the TR069 block above, applied to
-# the OLT management subnet: librenms/librenms-dispatcher's real
-# boss-network IPs get rewritten to this node's own wg0 gateway address
-# before crossing the tunnel, so the NAS never needs (and is never told)
-# a route back into 172.28.0.0/24.
-if [ -n "$OLT_MANAGEMENT_SUBNET" ]; then
-    iptables -t nat -A POSTROUTING -o wg0 -d "$OLT_MANAGEMENT_SUBNET" "${REVERSE_NAT_TARGET[@]}"
-fi
 
 echo ">> [entrypoint] wg0 up (pubkey $(cat "$WG_DIR/server_public.key")). Entering reconcile loop."
 
@@ -332,7 +210,7 @@ while true; do
     # fix (v0.6.3) — re-applying here every ~10s cycle instead of only at
     # boot self-heals a stray root-owned fragment quickly instead of
     # wedging the next real save permanently.
-    chmod -R 0777 "$PEERS_DIR" "$ADDRESSES_DIR" 2>/dev/null || true
+    chmod -R 0777 "$PEERS_DIR" "$ADDRESSES_DIR" "$MGMT_DIR" 2>/dev/null || true
 
     {
         echo "[Interface]"
@@ -458,6 +336,106 @@ while true; do
             line_no=$(iptables -t nat -L POSTROUTING -n --line-numbers 2>/dev/null | grep "boss-vpn-snat-infra-block-${stale_nas}\b" | head -1 | awk '{print $1}')
             [ -n "$line_no" ] && { iptables -t nat -D POSTROUTING "$line_no" 2>/dev/null || true; }
         fi
+    done
+
+    # v0.10.1 PRASYARAT INFRA (B) — per-NAS management-subnet reconcile
+    # (TR-069 GenieACS Connection Request + OLT LibreNMS SNMP). Driven by
+    # $MGMT_DIR/*.conf fragments (VpnSyncRouteFragments), each line
+    # "<subnet> <role> <gateway_ip>" (role tr069|olt). Replaces the old
+    # single-global env blocks removed above the loop: each subnet's SNAT
+    # --to-source is now the OWNING NAS's own /30 gateway, so a subnet that
+    # moved between NAS (e.g. 10.1.0.0/20 test-x86 -> ro-hotspot) is SNAT'd
+    # to the right hub (.5), not test-x86's .1. Idempotent (check-before-
+    # add / ip route replace); swept by comment/proto below.
+    declare -A active_mgmt_comments=()
+    active_mgmt_subnets=""
+    for mgmt_file in "$MGMT_DIR"/*.conf; do
+        [ -e "$mgmt_file" ] || continue
+
+        while read -r subnet role gw _rest; do
+            [ -n "$subnet" ] && [ -n "$gw" ] || continue
+
+            # Route out wg0 — NOT installed by `wg syncconf` (only wg-quick
+            # adds routes, and this entrypoint uses plain `wg`). proto tag so
+            # the route sweep below targets only our own management routes,
+            # never the kernel-added connected /30 or anything unrelated.
+            ip route replace "$subnet" dev wg0 proto "$MGMT_ROUTE_PROTO" 2>/dev/null \
+                || echo ">> [reconcile] failed to add mgmt route $subnet, will retry next cycle"
+            active_mgmt_subnets="$active_mgmt_subnets $subnet"
+
+            subnet_tag=$(echo "$subnet" | tr './' '__')
+            gw_tag=$(echo "$gw" | tr '.' '_')
+
+            # SNAT: rewrite the infra service's real boss-network source to
+            # THIS NAS's own wg0 gateway (part of the comment, so a changed
+            # gateway yields a new comment and the old rule is swept) — the
+            # owning router's allowed-address only trusts that /32.
+            snat_comment="boss-vpn-mgmt-snat-${subnet_tag}-${gw_tag}"
+            active_mgmt_comments["$snat_comment"]=1
+            if ! iptables -t nat -C POSTROUTING -o wg0 -d "$subnet" -j SNAT --to-source "$gw" -m comment --comment "$snat_comment" 2>/dev/null; then
+                iptables -t nat -A POSTROUTING -o wg0 -d "$subnet" -j SNAT --to-source "$gw" -m comment --comment "$snat_comment" \
+                    2>&1 || echo ">> [reconcile] failed to add mgmt SNAT for $subnet, will retry next cycle"
+            fi
+
+            # FORWARD accept (infra -> NAS subnet). Source scoping by role:
+            # tr069 = only genieacs-cwmp/nbi's pinned /32s (narrow, matching
+            # the old GenieACS exception), olt = the whole reserved infra
+            # block (matching the old LibreNMS exception + any future block
+            # member). genieacs IPs are themselves inside the block, so this
+            # only narrows tr069, never widens it.
+            mgmt_sources=""
+            case "$role" in
+                tr069) mgmt_sources="$GENIEACS_CWMP_INTERNAL_IP $GENIEACS_NBI_INTERNAL_IP $OLT_SIDECAR_INTERNAL_IP" ;;
+                olt)   mgmt_sources="$INFRA_TUNNEL_BLOCK_CIDR" ;;
+            esac
+            for src in $mgmt_sources; do
+                [ -n "$src" ] || continue
+                src_tag=$(echo "$src" | tr './' '__')
+                fwd_comment="boss-vpn-mgmt-fwd-${subnet_tag}-${src_tag}"
+                active_mgmt_comments["$fwd_comment"]=1
+                if ! iptables -C FORWARD -i eth0 -o wg0 -s "$src" -d "$subnet" -j ACCEPT -m comment --comment "$fwd_comment" 2>/dev/null; then
+                    iptables -A FORWARD -i eth0 -o wg0 -s "$src" -d "$subnet" -j ACCEPT -m comment --comment "$fwd_comment" \
+                        2>&1 || echo ">> [reconcile] failed to add mgmt FORWARD for $subnet from $src, will retry next cycle"
+                fi
+            done
+
+            # Return path (NAS subnet -> infra, established/related only).
+            ret_comment="boss-vpn-mgmt-ret-${subnet_tag}"
+            active_mgmt_comments["$ret_comment"]=1
+            if ! iptables -C FORWARD -o eth0 -i wg0 -s "$subnet" -m state --state ESTABLISHED,RELATED -j ACCEPT -m comment --comment "$ret_comment" 2>/dev/null; then
+                iptables -A FORWARD -o eth0 -i wg0 -s "$subnet" -m state --state ESTABLISHED,RELATED -j ACCEPT -m comment --comment "$ret_comment" \
+                    2>&1 || echo ">> [reconcile] failed to add mgmt return FORWARD for $subnet, will retry next cycle"
+            fi
+        done < "$mgmt_file"
+    done
+
+    # Sweep stale management iptables rules (both chains) whose comment is
+    # no longer active this cycle — subnet reassigned, OLT removed, gateway
+    # changed, or fragment deleted. Line-number deletion re-queried per
+    # delete (removing a rule shifts later numbers), same idiom as the
+    # FreeRADIUS sweep above.
+    for tbl_chain in "nat POSTROUTING" "filter FORWARD"; do
+        tbl="${tbl_chain%% *}"
+        chain="${tbl_chain##* }"
+        for tag in $(iptables -t "$tbl" -L "$chain" -n --line-numbers 2>/dev/null | grep -oE 'boss-vpn-mgmt-[A-Za-z0-9_-]+' | sort -u); do
+            if [ -z "${active_mgmt_comments[$tag]:-}" ]; then
+                while :; do
+                    line_no=$(iptables -t "$tbl" -L "$chain" -n --line-numbers 2>/dev/null | grep "${tag}\b" | head -1 | awk '{print $1}')
+                    [ -n "$line_no" ] || break
+                    iptables -t "$tbl" -D "$chain" "$line_no" 2>/dev/null || break
+                done
+            fi
+        done
+    done
+
+    # Sweep stale management routes (proto-tagged) whose subnet is no
+    # longer active — the proto tag isolates our own routes from the
+    # kernel-added connected /30 routes and everything else on wg0.
+    for existing_subnet in $(ip route show dev wg0 proto "$MGMT_ROUTE_PROTO" 2>/dev/null | awk '{print $1}'); do
+        case " $active_mgmt_subnets " in
+            *" $existing_subnet "*) : ;;
+            *) ip route del "$existing_subnet" dev wg0 proto "$MGMT_ROUTE_PROTO" 2>/dev/null || true ;;
+        esac
     done
 
     # v0.8.4 — write this node's own `wg show wg0 dump` (tab-delimited,

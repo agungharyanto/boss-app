@@ -43,6 +43,14 @@ class CpeDevice extends Model
         'modem_type_source',
         // v0.23.8.3 — override profil ZTP per-CPE (menang di atas profil paket).
         'provisioning_profile_id',
+        // v0.10.1 Outage Engine — MAC/IP manajemen VLAN 9 (TR-069) hasil
+        // MgmtMacLearner (cocokkan IP CRU GenieACS ke lease bound router).
+        'mgmt_mac',
+        'mgmt_mac_learned_at',
+        'mgmt_ip_last',
+        // v0.10.1 PERBAIKAN EVALUATOR — profil probe VLAN 9 (olt-sidecar).
+        'probe_icmp_ok_at',
+        'probe_tcp_ok_at',
     ];
 
     protected function casts(): array
@@ -55,6 +63,9 @@ class CpeDevice extends Model
             'bound_at' => 'datetime',
             'wifi_provisioned_at' => 'datetime',
             'modem_type_source' => ModemTypeAssignmentSource::class,
+            'mgmt_mac_learned_at' => 'datetime',
+            'probe_icmp_ok_at' => 'datetime',
+            'probe_tcp_ok_at' => 'datetime',
         ];
     }
 

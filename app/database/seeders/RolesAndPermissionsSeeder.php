@@ -71,6 +71,24 @@ class RolesAndPermissionsSeeder extends Seeder
         $this->seedProvisioningProfilePermissions();
         $this->seedFiberNetworkPermissions();
         $this->seedUserManagementPermissions();
+        $this->seedOutagePermissions();
+    }
+
+    /**
+     * v0.10.1 Outage Engine. outage.view: tier admin + customer_service +
+     * teknisi (butuh lihat gangguan). outage.manage: tier admin saja (ubah
+     * pengaturan, ikat/lepas port, tambah catatan insiden).
+     */
+    private function seedOutagePermissions(): void
+    {
+        Permission::firstOrCreate(['name' => 'outage.view', 'guard_name' => 'web']);
+        Permission::firstOrCreate(['name' => 'outage.manage', 'guard_name' => 'web']);
+
+        $this->giveToAdminTier(['outage.view', 'outage.manage']);
+
+        foreach (['customer_service', 'teknisi'] as $role) {
+            Role::findByName($role, 'web')->givePermissionTo('outage.view');
+        }
     }
 
     /**

@@ -10788,3 +10788,69 @@ di-bootstrap", TERBUKTI identik di `main@e1422a5` pra-cluster → lingkungan, bu
 (`docker --env-file` mempertahankan kutip `INVOICE_COMPANY_NAME`), 1 indikator/sidebar (APP_TIMEZONE/LOCALE
 hilang) — semua lenyap di lingkungan setia; test indikator juga di-pin waktunya agar deterministik.
 Pint seluruh file PHP cluster bersih.
+
+## Outage Engine — Deteksi Gangguan (v0.10.1)
+
+Sub-versi pertama cluster v0.10.0. Deteksi status koneksi pelanggan (radacct + VLAN 9 via VPN), insiden +
+timeline + korelasi, pemetaan port ODP, VPN multi-NAS, probe olt-sidecar. Merged/tagged `v0.10.1`.
+
+**radacct dibaca lewat koneksi Eloquent `radius` TERPISAH, baca-silang di PHP — bukan cross-DB join
+(BOSS-009).** `LinkStatusEvaluator` resolve username PPPoE dari `customers` (via `RadiusUsernameResolver`)
+dulu, lalu query `radacct` pada koneksi `radius`; tak pernah JOIN lintas database.
+
+**Urutan cek VLAN 9 — WAJIB dipertahankan (keputusan Agung: monitoring rutin TIDAK boleh login router):**
+1. SATU `/net/probe` olt-sidecar: ICMP + TCP ke **PORT ConnectionRequestURL** modem. **Mayoritas modem
+   fleet ini pakai port 58000, bukan 7547** — probe lama (7547 hardcoded) membuat ~469 modem tampak "tuli".
+   Target IP+port dari ConnectionRequestURL terbaru GenieACS (`queryDevices` bulk), fallback
+   `cpe_devices.mgmt_ip_last` + port 7547. Menjawab (ICMP atau TCP) → `vlan9_source=probe`.
+2. Yang diam → connection request GenieACS paralel (`GenieAcsClientService::connectionRequestProbe`,
+   `Http::pool`, timeout HTTP 5s — NBI internal tunggu CR ~2s FIXED tak bisa diubah via query; **JANGAN
+   tiru Sleep 90s `CpeDeviceStatusSyncService`**). Task = `getParameterValues DeviceInfo.SerialNumber`
+   (BACA, bukan tulis). HTTP 200 = device Inform = `tr069`. Non-200 (202) → task **dihapus** (`deleteTask`)
+   agar antrean GenieACS tak menumpuk. Maks `outage.max_connection_request` (20) per siklus.
+3. HANYA yang gagal 1 DAN 2 DAN status BELUM down → SATU sesi API per NAS (`RouterOsGateway::
+   vlan9RouterBackup`: baca `/ip/dhcp-server/lease` + `/ip/arp` SEKALI + arp-ping ≤ `outage.max_arp_ping`
+   (20) — satu login). `mgmt_mac`/`mgmt_ip_last` **dipelajari dari lease yang cocok** di sesi yang sama
+   (bukan dari command terjadwal terpisah). Pelanggan yang SUDAH down dicek ulang **HANYA via langkah 1-2**
+   (tanpa router). `outage:learn-mgmt-mac` **tidak lagi dijadwalkan** (perintah tetap untuk manual).
+
+**VPN multi-NAS — AllowedIPs peer + SNAT/FORWARD subnet manajemen dibentuk PER-NAS dari
+`nas.tr069_management_subnet` (+ OLT subnet), BUKAN env global tunggal.** Disinkronkan oleh
+`vpn:sync-route-fragments` (scheduler, berjalan sebagai **root**, tiap menit) yang menulis fragment ke
+volume bersama, lalu reconcile loop entrypoint WireGuard menerapkannya (`wg syncconf` tiap ~10 detik).
+**`wg set` manual di node akan DIBATALKAN pada reconcile berikutnya** — selalu sinkron lewat kolom NAS +
+scheduler. **File fragment milik root → `vpn:sync-route-fragments` manual sebagai `www-data` bisa
+`Permission denied`**; jalankan lewat scheduler atau sebagai root.
+
+**Pindah VLAN 9 TR-069 antar router:** ubah `nas.tr069_management_subnet` (set NULL di NAS lama, isi di NAS
+baru), tunggu `vpn:sync-route-fragments` + reconcile (~1-2 menit), dan **pastikan `allowed-address` peer
+`boss-vpn-wireguard` di router NAS itu memuat alamat hub `/30` NAS tersebut** (sisi router — Agung).
+Contoh v0.10.1: VLAN 9 dipindah dari `nas#1` (x86) ke `nas#3` (ro-hotspot) hanya dengan membalik kolom
+`tr069_management_subnet` (`10.1.0.0/20`), + Agung menambah `172.23.195.5/32` ke allowed-address peer
+ro-hotspot. Kembali ke x86 = balik kolomnya saja.
+
+**Rilis yang menyentuh migrasi di cabang Outage:** hentikan `boss-scheduler` selama `git checkout` +
+`php artisan migrate` (scheduler menjalankan `outage:evaluate` tiap menit → menghindari evaluate berjalan
+di tengah checkout/migrate), lalu `optimize:clear`, start scheduler lagi, restart worker.
+
+**Saklar darurat:** `outage_enabled` per tenant (`outage_settings`, UI `/settings/outage`) — OFF →
+`LinkStatusEvaluator::evaluateTenant()` langsung keluar (nol query/probe/login untuk tenant itu).
+
+**Data status/insiden outage dari pelanggan NYATA, bukan data uji** — jangan dihapus saat bersih-bersih.
+Test suite pakai SQLite in-memory (RefreshDatabase) → tak pernah mengotori dev DB; verifikasi manual
+memakai pelanggan nyata (read-only evaluate), tidak membuat entitas TEST.
+
+**Backlog (dicatat saat penutupan v0.10.1):**
+- Peer yatim `peers/nas-2.conf` (`172.23.195.3/32`) di node WireGuard — rapikan saat migrasi server.
+- Env `TR069_MANAGEMENT_SUBNET`/`OLT_MANAGEMENT_SUBNET`/`WG_NAS_GATEWAY_IP` **tak lagi dipakai entrypoint**
+  (digantikan fragment per-NAS) — bersihkan saat migrasi server.
+- Masquerade `src=10.1.16.0/20` vestigial di ro-hotspot.
+- **~210 pelanggan "Tidak Terpantau"** (PPPoE tidak lewat accounting `boss-radius`) → target v0.10.2
+  (self-check PPPoE + pemantauan VLAN 9 berkala tanpa radacct).
+- **29 pelanggan `suspect` tanpa CPE terikat** (tanpa `genieacs_device_id`/`mgmt_mac`) → perlu binding CPE
+  agar VLAN 9 bisa dipastikan via probe/CR.
+- **Backlog task GenieACS >20.000 lama (sejak 2026-08-19) + pertumbuhan ±63 task/15 menit dari
+  `cpe:sync-device-status`** → butuh retensi/pembersihan sebelum go-live (TERPISAH dari Outage Engine;
+  `connectionRequestProbe` Outage sendiri net-nol karena `deleteTask`).
+- Retensi `radacct` (`radius_db`) belum ada.
+- Uji HTTP 200 halaman admin oleh Claude Code tak mungkin tanpa akun → diverifikasi manual oleh Agung.

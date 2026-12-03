@@ -115,6 +115,46 @@ class OltSidecarClient
     }
 
     /**
+     * v0.10.1 PERBAIKAN EVALUATOR 2 — probe VLAN 9 BACA-SAJA (ICMP + TCP
+     * connect ke PORT ConnectionRequestURL modem) lewat endpoint global
+     * `/net/probe`. `$targets` = [{ip, port}, ...] (atau IP string polos →
+     * port default 7547). `$subnets` = subnet manajemen yang diizinkan;
+     * sidecar menolak IP di luar itu. Pola HMAC/kirim identik read().
+     *
+     * @param  array<int, array{ip: string, port?: int}|string>  $targets
+     * @param  array<int, string>  $subnets
+     * @return array<string, mixed> {success, results: {ip: {icmp_ok, tcp_ok, rtt_ms, port, allowed}}}
+     */
+    public function probe(array $targets, array $subnets, ?int $requestedBy = null): array
+    {
+        $body = json_encode([
+            'targets' => array_values($targets),
+            'subnets' => array_values($subnets),
+            'requested_by' => $requestedBy,
+        ], JSON_THROW_ON_ERROR);
+
+        $timestamp = time();
+        $signature = $this->hmac->sign($body, $timestamp);
+
+        $baseUrl = rtrim((string) config('services.olt_sidecar.url'), '/');
+
+        $response = Http::withBody($body, 'application/json')
+            ->withHeaders([
+                'X-Olt-Timestamp' => (string) $timestamp,
+                'X-Olt-Signature' => $signature,
+            ])
+            // ICMP 2 paket @1s + TCP connect 1s, paralel di sidecar — beri
+            // margin untuk batch sampai 100 IP.
+            ->timeout(60)
+            ->post("{$baseUrl}/net/probe");
+
+        return $response->json() ?? [
+            'success' => false,
+            'error' => "Respons sidecar tidak valid (HTTP {$response->status()})",
+        ];
+    }
+
+    /**
      * v0.23.5 — jalankan konfigurasi ONU baru sampai `end`, TANPA `wr`.
      * `$params` array TERSTRUKTUR saja (onu_id, sn, onu_type, name,
      * tcont_profile, traffic_profile, vlan_pppoe/vlan_mgmt/vlan_bridge,

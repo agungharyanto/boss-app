@@ -3,6 +3,54 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.1 — Outage Engine: Deteksi Gangguan (radacct + VLAN 9 via VPN)
+
+Sub-versi pertama cluster v0.10.0 (Outage Engine). Deteksi status koneksi pelanggan + insiden/korelasi +
+pemetaan port ODP + VPN multi-NAS + probe olt-sidecar. Diuji Agung lewat UI/HP dan disetujui ditutup.
+4 commit: `d165eae` (Outage Engine awal), `f64e447` (VPN multi-NAS AllowedIPs/SNAT per-NAS),
+`651dcd6` (probe VLAN 9 via olt-sidecar + aturan klasifikasi), `2ed288b` (cek VLAN 9 via VPN: probe port
+CRU → connection request GenieACS → router hanya bila diduga down; label sumber cek di UI).
+
+- **Deteksi (`outage:evaluate`, `LinkStatusEvaluator`, `->everyMinute()->withoutOverlapping()->runInBackground()`):**
+  per subscription Active per tenant. radacct (koneksi Eloquent `radius` terpisah, baca-silang di PHP —
+  bukan cross-DB join, BOSS-009) → PPPoE up/down + terminate cause + last seen. Klasifikasi `App\Enums\
+  LinkStatus` (online/checking/pppoe_issue/down/suspect/unmonitored) + `Vlan9State` (up/down/unknown) +
+  grace/recheck/unmonitored/stale-down configurable (`config/services.php` `outage.*`).
+- **Urutan cek VLAN 9 (hindari login router — keputusan Agung):** (1) SATU `/net/probe` olt-sidecar
+  (ICMP + TCP ke **PORT ConnectionRequestURL** modem, mayoritas 58000 bukan 7547) → menjawab = up
+  (`vlan9_source=probe`); (2) yang diam → connection request GenieACS paralel (`GenieAcsClientService::
+  connectionRequestProbe`, `Http::pool`, timeout 5s, NBI internal ~2s — **bukan Sleep 90s**; maks
+  `outage.max_connection_request` 20/siklus; task `getParameterValues` 202 dihapus `deleteTask` agar
+  antrean tak menumpuk) → HTTP 200 = up (`tr069`); (3) HANYA yang gagal 1&2 DAN belum down → SATU sesi
+  API per NAS (`RouterOsGateway::vlan9RouterBackup`: lease+ARP+arp-ping satu login, maks 20 arp-ping;
+  `mgmt_mac`/`mgmt_ip_last` dipelajari dari lease) → `arp`/`arp-ping`. Pelanggan sudah-down dicek ulang
+  HANYA via 1-2 (tanpa router). Monitoring rutin tidak pernah login router.
+- **Insiden & korelasi:** `OutageIncident` + `OutageLinkTransition` (timeline), `IncidentCorrelator`;
+  baseline awal tidak membuka insiden; transisi yang saat pertama terlihat sudah down lama tidak membuka
+  insiden. Pemetaan port ODP (`OdpPortBindingService`). Retensi `OutageRetentionService` /
+  `outage:prune` (`->dailyAt('03:50')`).
+- **Migrasi:** `customer_link_states` (+ `vlan9_source` di `2026_12_02_100000`), `outage_incidents`,
+  `outage_link_transitions`, `outage_settings`.
+- **VPN multi-NAS (`f64e447`):** AllowedIPs peer + SNAT/FORWARD subnet manajemen TR-069 (+OLT) dibentuk
+  **per-NAS** dari `nas.tr069_management_subnet` oleh `vpn:sync-route-fragments` (scheduler) + reconcile
+  entrypoint WireGuard (`wg syncconf` tiap ~10s). Menggantikan env global tunggal.
+- **olt-sidecar:** endpoint `/net/probe` menerima `targets` = `[{ip, port}]` (port CRU), validasi subnet
+  tetap, HMAC sama; `net_probe.py` `_probe_one` ICMP+TCP per target.
+- **Command + jadwal:** `outage:evaluate` (everyMinute), `outage:prune` (03:50). `outage:learn-mgmt-mac`
+  **dihapus dari jadwal** (mgmt_mac kini dipelajari di langkah router cadangan; perintah tetap ada untuk
+  pemakaian manual).
+- **Permission + UI:** `outage.view`/`outage.manage`; menu "Gangguan" (`/outage`, `OutageIndex` — ringkasan
+  status, tab "PPPoE Bermasalah" dengan kolom "VLAN 9 Terakhir Dicek" + label sumber + "dicek saat PPPoE
+  putus" saat online); kartu Koneksi di Detail Pelanggan (`CustomerConnectionCard`); pengaturan
+  `/settings/outage` (`OutageSettings`) dengan saklar darurat `outage_enabled` per tenant.
+- **Perubahan data/infra live (di luar git, didokumentasikan):** `nas#1.tr069_management_subnet`
+  `10.1.0.0/20`→NULL, `nas#3` NULL→`10.1.0.0/20` (VLAN 9 TR-069 kini di router ro-hotspot; kelak pindah
+  balik ke x86 cukup membalik kolom ini). Container wireguard ×3 + olt-sidecar di-build dari cabang topik
+  (rollback image `boss-app-wireguard:pre-v0.10.1b-2026-12-01`). `outage_enabled` tenant 1 = ON.
+- **Verifikasi live:** login router 0 pada siklus tanpa dugaan down; 65 modem reachable dikonfirmasi via
+  probe port-CRU (dulu terlewat di 7547); CR tak menumpuk task GenieACS (`deleteTask` bekerja); radacct
+  aktif (<10 menit dari `172.23.195.6`); handshake WireGuard live; whatsapp_message_logs tidak bertambah.
+
 ## v0.27.3 — Penutupan cluster v0.27.0 (Biaya Instalasi/Perangkat)
 
 Menutup cluster v0.27.0 (v0.27.1 data/input/S&K + v0.27.2 baris biaya/kuitansi/terbilang). Tanpa perubahan

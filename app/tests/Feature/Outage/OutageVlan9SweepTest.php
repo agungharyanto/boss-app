@@ -11,6 +11,8 @@ use App\Models\Nas;
 use App\Models\OutageSetting;
 use App\Models\Subscription;
 use App\Models\Tenant;
+use App\Services\Network\GenieAcsClientService;
+use App\Services\Network\OltSidecarClient;
 use App\Services\Network\Outage\LinkStatusEvaluator;
 use App\Services\Network\Outage\LinkStatusResolver;
 use App\Services\Network\Outage\OutageSelfCheckService;
@@ -18,6 +20,8 @@ use App\Services\Network\Outage\OutageWanWriter;
 use App\Services\Network\Outage\RadacctLinkReader;
 use App\Services\Network\Outage\RouterVlan9Probe;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Tests\Support\FakeGenieAcsClientService;
 use Tests\Support\FakeOltSidecarClient;
 use Tests\Support\FakeOutageRouterOsGateway;
@@ -139,5 +143,42 @@ class OutageVlan9SweepTest extends TestCase
         $this->assertSame(0, array_sum($this->gateway->batchCallsByNas), 'Sudah down → tanpa router.');
         $ls = CustomerLinkState::where('subscription_id', $s->id)->first();
         $this->assertSame(LinkStatus::Down, $ls->status);
+    }
+
+    /**
+     * v0.10.2.1: self-gate command jalan sekali per interval LALU jalan LAGI
+     * setelah interval lewat — BUKAN skip selamanya (regresi bug Carbon diff
+     * bertanda: now()->diffInMinutes($lastMasaLalu) negatif → selalu < interval).
+     */
+    public function test_scheduled_gate_runs_again_after_interval_not_skipped_forever(): void
+    {
+        $t = Tenant::factory()->create();
+        $this->nas($t);
+        $s = $this->makeSub($t, 'g1', '10.1.0.41', 'G-g1');
+        $this->sidecar->results['10.1.0.41'] = ['tcp_ok' => true];
+        OutageSetting::forTenant($t->id)->update(['selfcheck_mode' => 'off', 'vlan9_sweep_minutes' => 5]);
+
+        // Command membangun service via app() → bind fake.
+        $this->app->instance(OltSidecarClient::class, $this->sidecar);
+        $this->app->instance(GenieAcsClientService::class, $this->genie);
+        $this->app->instance(RouterVlan9Probe::class, new RouterVlan9Probe($this->gateway));
+        Cache::flush();
+
+        // Run 1: gate terbuka ($last null) → jalan.
+        Artisan::call('outage:vlan9-sweep');
+        $t1 = CustomerLinkState::where('subscription_id', $s->id)->first()->vlan9_checked_at?->toDateTimeString();
+        $this->assertNotNull($t1);
+
+        // Run 2 dalam interval (+2 mnt) → skip (tak update).
+        $this->travel(2)->minutes();
+        Artisan::call('outage:vlan9-sweep');
+        $t2 = CustomerLinkState::where('subscription_id', $s->id)->first()->vlan9_checked_at?->toDateTimeString();
+        $this->assertSame($t1, $t2, 'Dalam interval → sweep terjadwal skip.');
+
+        // Run 3 setelah interval lewat (+5 mnt lagi) → jalan LAGI.
+        $this->travel(5)->minutes();
+        Artisan::call('outage:vlan9-sweep');
+        $t3 = CustomerLinkState::where('subscription_id', $s->id)->first()->vlan9_checked_at?->toDateTimeString();
+        $this->assertNotSame($t1, $t3, 'Setelah interval lewat → sweep jalan lagi (bukan skip selamanya).');
     }
 }

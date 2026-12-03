@@ -12,6 +12,7 @@ use App\Services\Network\Outage\LinkStatusResolver;
 use App\Services\Network\Outage\OutageSelfCheckService;
 use App\Services\Network\Outage\RouterVlan9Probe;
 use Illuminate\Console\Command;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -61,7 +62,12 @@ class OutageVlan9Sweep extends Command
             $interval = max(1, (int) $setting->vlan9_sweep_minutes);
             $key = "outage:vlan9-sweep:last:{$tenantId}";
             $last = Cache::get($key);
-            if (! $force && $last !== null && now()->diffInMinutes($last) < $interval) {
+            // v0.10.2.1: JANGAN pakai now()->diffInMinutes($last) — di Carbon 3
+            // diff BERTANDA (negatif untuk $last di masa lalu) → "negatif < 5"
+            // selalu true → sweep terjadwal skip SELAMANYA setelah run pertama,
+            // online_vlan9 lalu runtuh. Bandingkan instan secara eksplisit.
+            $lastAt = $last !== null ? Carbon::parse($last) : null;
+            if (! $force && $lastAt !== null && $lastAt->gt(now()->subMinutes($interval))) {
                 continue;
             }
             Cache::put($key, now(), now()->addDay());

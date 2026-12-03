@@ -11,7 +11,11 @@ use App\Models\CustomerLinkState;
 use App\Models\Nas;
 use App\Models\Subscription;
 use App\Models\Tenant;
+use App\Models\OutageSetting;
 use App\Services\Network\Outage\LinkStatusEvaluator;
+use App\Services\Network\Outage\LinkStatusResolver;
+use App\Services\Network\Outage\OutageSelfCheckService;
+use App\Services\Network\Outage\OutageWanWriter;
 use App\Services\Network\Outage\RadacctLinkReader;
 use App\Services\Network\Outage\RouterVlan9Probe;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -19,6 +23,7 @@ use Illuminate\Support\Facades\Schedule;
 use Tests\Support\FakeGenieAcsClientService;
 use Tests\Support\FakeOltSidecarClient;
 use Tests\Support\FakeOutageRouterOsGateway;
+use Tests\Support\FakeOutageWanWriter;
 use Tests\Support\FakeRadacctLinkReader;
 use Tests\TestCase;
 
@@ -47,13 +52,25 @@ class LinkStatusEvaluatorTest extends TestCase
         $this->gateway = new FakeOutageRouterOsGateway;
         $this->sidecar = new FakeOltSidecarClient;
         $this->genie = new FakeGenieAcsClientService;
+        // Self-check tidak relevan untuk test klasifikasi VLAN 9 ini —
+        // writer di-fake (nol jaringan) dan mode dipaksa off di evaluate().
+        $this->app->instance(OutageWanWriter::class, new FakeOutageWanWriter);
     }
 
-    private function evaluate(int $tenantId): array
+    private function evaluate(int $tenantId, string $mode = 'evaluate'): array
     {
+        // Test ini menguji klasifikasi VLAN 9 (bukan self-check) → mode off.
+        OutageSetting::forTenant($tenantId)->update(['selfcheck_mode' => 'off']);
         $probe = new RouterVlan9Probe($this->gateway);
+        $evaluator = new LinkStatusEvaluator(
+            $probe,
+            $this->sidecar,
+            $this->genie,
+            new LinkStatusResolver,
+            app(OutageSelfCheckService::class),
+        );
 
-        return (new LinkStatusEvaluator($probe, $this->sidecar, $this->genie))->evaluateTenant($tenantId);
+        return $evaluator->evaluateTenant($tenantId, $mode);
     }
 
     private function nas(Tenant $tenant): Nas
@@ -125,7 +142,7 @@ class LinkStatusEvaluatorTest extends TestCase
         $this->runPastGrace($tenant, 'u1', $this->down());
 
         $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
-        $this->assertSame(LinkStatus::PppoeIssue, $ls->status);
+        $this->assertSame(LinkStatus::PppoeCheck, $ls->status);
         $this->assertSame(Vlan9State::Up, $ls->vlan9_state);
         $this->assertSame('probe', $ls->vlan9_source);
         // Probe up → TIDAK login router & TIDAK connection request.
@@ -158,7 +175,7 @@ class LinkStatusEvaluatorTest extends TestCase
         $this->runPastGrace($tenant, 'u1', $this->down());
 
         $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
-        $this->assertSame(LinkStatus::PppoeIssue, $ls->status);
+        $this->assertSame(LinkStatus::PppoeCheck, $ls->status);
         $this->assertSame(Vlan9State::Up, $ls->vlan9_state);
         $this->assertSame('tr069', $ls->vlan9_source);
         // CR berhasil → TIDAK login router sama sekali.
@@ -192,7 +209,7 @@ class LinkStatusEvaluatorTest extends TestCase
         $this->runPastGrace($tenant, 'u1', $this->down());
 
         $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
-        $this->assertSame(LinkStatus::PppoeIssue, $ls->status);
+        $this->assertSame(LinkStatus::PppoeCheck, $ls->status);
         $this->assertSame('arp', $ls->vlan9_source);
         $this->assertSame(0, $this->gateway->batchArpPings);
     }
@@ -250,7 +267,7 @@ class LinkStatusEvaluatorTest extends TestCase
         $this->evaluate($tenant->id);
 
         $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
-        $this->assertSame(LinkStatus::PppoeIssue, $ls->status);
+        $this->assertSame(LinkStatus::PppoeCheck, $ls->status);
         $this->assertSame('probe', $ls->vlan9_source);
         $this->assertSame([], $this->gateway->batchCallsByNas);
     }
@@ -279,7 +296,7 @@ class LinkStatusEvaluatorTest extends TestCase
         $this->evaluate($tenant->id);
 
         $this->assertContains('10.1.0.99', $this->sidecar->lastIps);
-        $this->assertSame(LinkStatus::PppoeIssue, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
+        $this->assertSame(LinkStatus::PppoeCheck, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
     }
 
     public function test_no_candidates_means_zero_router_logins_and_zero_cr(): void
@@ -340,7 +357,7 @@ class LinkStatusEvaluatorTest extends TestCase
         $sub = $this->makeSub($tenant, 'u1', '10.1.0.50', 'OUI-X-u1', '10.1.0.50');
         $this->sidecar->results['10.1.0.50'] = ['tcp_ok' => true];
         $this->runPastGrace($tenant, 'u1', $this->down());
-        $this->assertSame(LinkStatus::PppoeIssue, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
+        $this->assertSame(LinkStatus::PppoeCheck, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
 
         $callsBefore = $this->sidecar->probeCalls;
         $res = $this->evaluate($tenant->id);
@@ -419,7 +436,7 @@ class LinkStatusEvaluatorTest extends TestCase
 
         $this->assertContains('10.1.0.99', $this->sidecar->lastIps);
         $this->assertNotContains('10.1.0.50', $this->sidecar->lastIps);
-        $this->assertSame(LinkStatus::PppoeIssue, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
+        $this->assertSame(LinkStatus::PppoeCheck, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
     }
 
     public function test_learn_mgmt_mac_command_is_not_scheduled(): void

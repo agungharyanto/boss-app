@@ -74,7 +74,8 @@ class OutageIndex extends Component
         $data = [
             'activeIncidents' => collect(),
             'historyIncidents' => collect(),
-            'pppoeIssues' => collect(),
+            'pppoeGroups' => ['check' => collect(), 'issue' => collect(), 'external' => collect(), 'manual' => collect()],
+            'recentSelfcheck' => collect(),
             'coverage' => [],
             'selectedIncident' => null,
         ];
@@ -95,11 +96,23 @@ class OutageIndex extends Component
         }
 
         if ($this->tab === 'pppoe') {
-            $data['pppoeIssues'] = CustomerLinkState::where('status', LinkStatus::PppoeIssue->value)
-                ->with('customer')
-                ->latest('status_since')
-                ->limit(500)
-                ->get();
+            // v0.10.2 — kelompok: Verifikasi / Terverifikasi / Online di luar
+            // boss-radius / Perlu manual.
+            $states = CustomerLinkState::whereIn('status', [
+                LinkStatus::PppoeCheck->value,
+                LinkStatus::PppoeIssue->value,
+                LinkStatus::OnlineExternal->value,
+                LinkStatus::SelfcheckManual->value,
+            ])->with('customer')->latest('status_since')->limit(800)->get();
+
+            $data['pppoeGroups'] = [
+                'check' => $states->where('status', LinkStatus::PppoeCheck),
+                'issue' => $states->where('status', LinkStatus::PppoeIssue),
+                'external' => $states->where('status', LinkStatus::OnlineExternal),
+                'manual' => $states->where('status', LinkStatus::SelfcheckManual),
+            ];
+            $data['recentSelfcheck'] = \App\Models\OutageSelfcheckAction::with('customer')
+                ->latest('created_at')->limit(40)->get();
         }
 
         if ($this->tab === 'coverage') {
@@ -111,13 +124,36 @@ class OutageIndex extends Component
 
             $boundSubIds = CustomerLinkState::query()->pluck('subscription_id')->all();
 
+            // Sumber kebenaran koneksi.
+            $src = [
+                'pppoe_vlan9' => (int) ($counts[LinkStatus::Online->value] ?? 0),
+                'vlan9_only' => (int) ($counts[LinkStatus::OnlineVlan9->value] ?? 0) + (int) ($counts[LinkStatus::OnlineExternal->value] ?? 0),
+                'no_data' => (int) ($counts[LinkStatus::Unmonitored->value] ?? 0),
+            ];
+
+            // Pelanggan TANPA CRU: link state yang customer-nya tak punya CPE
+            // ber-genieacs_device_id (tak bisa diprobe/CR).
+            $genieCustomerIds = CpeDevice::withoutGlobalScopes()
+                ->whereNotNull('genieacs_device_id')
+                ->pluck('customer_id')
+                ->filter()->unique()->all();
+            $noCru = CustomerLinkState::query()
+                ->whereNotIn('customer_id', $genieCustomerIds === [] ? [0] : $genieCustomerIds)
+                ->with('customer')
+                ->orderBy('customer_id')
+                ->limit(500)
+                ->get();
+
             $data['coverage'] = [
                 'by_status' => $counts,
                 'total' => array_sum($counts),
+                'by_source' => $src,
                 'with_mgmt_mac' => CpeDevice::whereNotNull('mgmt_mac')->count(),
                 'with_odp_port' => OdpPort::whereNotNull('subscription_id')
                     ->whereIn('subscription_id', $boundSubIds)
                     ->count(),
+                'no_cru' => $noCru,
+                'no_cru_count' => $noCru->count(),
                 'unmonitored' => CustomerLinkState::where('status', LinkStatus::Unmonitored->value)
                     ->with('customer')
                     ->limit(200)

@@ -49,16 +49,19 @@ class LinkStatusEvaluator
         private readonly RouterVlan9Probe $probe,
         private readonly OltSidecarClient $sidecar,
         private readonly GenieAcsClientService $genieAcs,
+        private readonly LinkStatusResolver $resolver,
+        private readonly OutageSelfCheckService $selfCheck,
     ) {}
 
     /**
      * @return array{baseline: bool, evaluated: int, newly_troubled: array<int, int>, by_status: array<string, int>, probe_calls: int, probe_ips: int, cr_calls: int, router_logins: int, arp_pings: int}
      */
-    public function evaluateTenant(int $tenantId): array
+    public function evaluateTenant(int $tenantId, string $mode = 'evaluate'): array
     {
+        $sweep = $mode === 'sweep';
         $setting = OutageSetting::forTenant($tenantId);
 
-        $empty = ['baseline' => false, 'evaluated' => 0, 'newly_troubled' => [], 'by_status' => [], 'probe_calls' => 0, 'probe_ips' => 0, 'cr_calls' => 0, 'router_logins' => 0, 'arp_pings' => 0];
+        $empty = ['baseline' => false, 'evaluated' => 0, 'newly_troubled' => [], 'by_status' => [], 'probe_calls' => 0, 'probe_ips' => 0, 'cr_calls' => 0, 'router_logins' => 0, 'arp_pings' => 0, 'selfcheck' => []];
         if (! $setting->outage_enabled) {
             return $empty;
         }
@@ -69,7 +72,11 @@ class LinkStatusEvaluator
         $staleDownHours = (int) config('services.outage.stale_down_hours', 24);
         $maxArpPing = (int) config('services.outage.max_arp_ping', 20);
         $maxCr = (int) config('services.outage.max_connection_request', 20);
-        $crTimeout = (int) config('services.outage.connection_request_timeout', 5);
+        // Sweep pakai timeout CR lebih longgar (default 10s) demi dapat 200
+        // fresh; evaluate tetap 5s (liveness cepat).
+        $crTimeout = $sweep
+            ? (int) $setting->cr_timeout_seconds
+            : (int) config('services.outage.connection_request_timeout', 5);
 
         $baseline = ! CustomerLinkState::withoutGlobalScopes()->where('tenant_id', $tenantId)->exists();
 
@@ -118,9 +125,13 @@ class LinkStatusEvaluator
                 'cpe' => null, 'probe_ip' => null, 'probe_port' => 7547, 'nas' => null,
                 'genieacs_id' => null, 'root' => Tr069Root::InternetGatewayDevice->value, 'mgmt_mac' => null,
                 'allow_router' => true, 'resolved' => null,
+                'ever_seen' => $everSeen, 'too_old' => false,
+                'last_vlan9_up_at' => $prev?->last_vlan9_up_at, 'vlan9_fail_count' => (int) ($prev?->vlan9_fail_count ?? 0),
+                'sc' => null,
             ];
 
             $tooOld = ! $pppoeUp && ($lastSeen === null || $lastSeen->lt(now()->subDays($unmonitoredDays)));
+            $plan['too_old'] = $tooOld;
 
             if (! $everSeen || $tooOld) {
                 $plan['status'] = LinkStatus::Unmonitored;
@@ -161,6 +172,20 @@ class LinkStatusEvaluator
             }
 
             $plans[$sub->id] = $plan;
+        }
+
+        // SWEEP: probe VLAN 9 SEMUA pelanggan ber-CRU (penentu Down), bukan hanya
+        // yang radacct-down. Jadikan semua sub kandidat + paksa recheck; yang
+        // tanpa CRU → probe_ip null → vlan9 null → resolver pertahankan status
+        // radacct. Router HANYA untuk dugaan down BARU (prev bukan Down).
+        if ($sweep) {
+            foreach ($subs as $sub) {
+                if (! in_array($sub->id, $candidateIds, true)) {
+                    $candidateIds[] = $sub->id;
+                    $plans[$sub->id]['status'] = null;
+                    $plans[$sub->id]['allow_router'] = ($plans[$sub->id]['prev']?->status) !== LinkStatus::Down;
+                }
+            }
         }
 
         // --- Fase 2: resolve target (CRU ip+port dari GenieACS, fallback mgmt_ip_last) ---
@@ -261,9 +286,57 @@ class LinkStatusEvaluator
             }
         }
 
-        // --- Fase 6: status final per kandidat ---
+        // --- Fase 6: status final per kandidat (resolver = sumber logika tunggal) ---
         foreach ($candidateIds as $subId) {
             $this->applyResolution($plans[$subId]);
+        }
+
+        // --- Fase 7: self-check PPPoE (HANYA mode evaluate, selfcheck_mode != off) ---
+        $sc = ['verified' => 0, 'external' => 0, 'issue' => 0, 'manual' => 0, 'repaired' => 0, 'simulated' => 0, 'cr' => 0];
+        if (! $sweep && $setting->selfcheck_mode !== 'off') {
+            $budget = (int) config('services.outage.selfcheck_max_per_cycle', 20);
+            foreach ($plans as $subId => $plan) {
+                if ($budget <= 0) {
+                    break;
+                }
+                $status = $plan['status'];
+                if (! in_array($status, [LinkStatus::PppoeCheck, LinkStatus::PppoeIssue, LinkStatus::OnlineExternal, LinkStatus::SelfcheckManual], true)) {
+                    continue;
+                }
+                $prev = $plan['prev'];
+                $due = $status === LinkStatus::PppoeCheck
+                    || ($prev?->selfcheck_state === 'repaired_pending_verify')
+                    || $prev?->pppoe_verified_at === null
+                    || $prev->pppoe_verified_at->lte(now()->subMinutes($recheckMinutes));
+                if (! $due) {
+                    continue;
+                }
+                $cpe = $plan['cpe'] ?? $this->mgmtTargetFor($plan['sub']);
+                if ($cpe === null || empty($cpe->genieacs_device_id)) {
+                    continue; // tak bisa baca modem via CR
+                }
+                $customer = $plan['sub']->customer;
+                if ($customer === null) {
+                    continue;
+                }
+                $res = $this->selfCheck->process(
+                    $tenantId,
+                    $plan['sub'],
+                    $customer,
+                    $cpe,
+                    ['prev' => $prev, 'pppoe_up' => $plan['pppoe_up'], 'in_mass_incident' => $prev?->current_incident_id !== null],
+                    $setting,
+                    null,
+                );
+                $used = (int) ($res['cr_used'] ?? 0);
+                $budget -= $used;
+                $sc['cr'] += $used;
+                if (isset($res['status'])) {
+                    $plans[$subId]['status'] = $res['status'];
+                }
+                $plans[$subId]['sc'] = $res;
+                $this->tallySelfCheck($sc, $res['status'] ?? $status);
+            }
         }
 
         // --- Persist ---
@@ -288,7 +361,20 @@ class LinkStatusEvaluator
             'cr_calls' => $stats['cr_calls'],
             'router_logins' => $stats['router_logins'],
             'arp_pings' => $stats['arp_pings'],
+            'selfcheck' => $sc,
         ];
+    }
+
+    /** @param  array<string, int>  $sc  (by-ref) */
+    private function tallySelfCheck(array &$sc, LinkStatus $status): void
+    {
+        $sc['verified']++;
+        match ($status) {
+            LinkStatus::OnlineExternal => $sc['external']++,
+            LinkStatus::PppoeIssue => $sc['issue']++,
+            LinkStatus::SelfcheckManual => $sc['manual']++,
+            default => null,
+        };
     }
 
     /**
@@ -380,25 +466,23 @@ class LinkStatusEvaluator
         return $result;
     }
 
-    /** @param  array<string, mixed>  $plan  (by-ref) */
+    /**
+     * v0.10.2 — status final kandidat via LinkStatusResolver (sumber logika
+     * tunggal). Pemetaan hasil VLAN 9 → sinyal resolver + pelacakan
+     * last_vlan9_up_at/vlan9_fail_count.
+     *
+     * @param  array<string, mixed>  $plan  (by-ref)
+     */
     private function applyResolution(array &$plan): void
     {
         $resolved = $plan['resolved'];
         $prevStatus = $plan['prev']?->status;
         $wasTrouble = in_array($prevStatus, [LinkStatus::Down, LinkStatus::Suspect], true);
 
-        if ($resolved === 'up') {
-            $plan['status'] = LinkStatus::PppoeIssue;
-            $plan['vlan9'] = Vlan9State::Up;
-            $plan['vlan9_checked'] = true;
-        } elseif ($resolved === 'down') {
-            $plan['status'] = LinkStatus::Down;
-            $plan['vlan9'] = Vlan9State::Down;
-            $plan['vlan9_checked'] = true;
-        } elseif ($resolved === 'defer') {
-            // Kena batas arp-ping — pertahankan status lama (atau suspect bila
-            // belum pernah terklasifikasi); jangan update checked_at.
-            if ($prevStatus !== null && in_array($prevStatus, [LinkStatus::Down, LinkStatus::Suspect, LinkStatus::PppoeIssue], true)) {
+        // 'defer' (kena batas arp-ping) — pertahankan status lama, jangan
+        // update fakta VLAN 9 / checked_at.
+        if ($resolved === 'defer') {
+            if ($prevStatus !== null && $prevStatus->isTrouble()) {
                 $plan['status'] = $prevStatus;
                 $plan['vlan9'] = $plan['prev']->vlan9_state;
             } else {
@@ -407,22 +491,40 @@ class LinkStatusEvaluator
             }
 
             return;
-        } elseif (! $plan['allow_router'] && $prevStatus === LinkStatus::Down) {
-            // Sudah down, dicek ulang via 1-2 saja, masih diam → tetap down.
-            $plan['status'] = LinkStatus::Down;
-            $plan['vlan9'] = Vlan9State::Down;
-            $plan['vlan9_checked'] = true;
-        } else {
-            // Gagal 1&2, router tak bisa memastikan (tanpa mgmt/NAS, atau
-            // router tak terjangkau) → unknown → suspect.
-            $plan['status'] = LinkStatus::Suspect;
-            $plan['vlan9'] = Vlan9State::Unknown;
-            $plan['vlan9_checked'] = true;
-            if ($plan['vlan9_source'] === null || ! in_array($plan['vlan9_source'], ['probe', 'tr069', 'arp', 'arp-ping'], true)) {
-                $plan['vlan9_source'] = null;
-            }
         }
 
+        // Petakan hasil fase 3-5 ke sinyal VLAN 9 untuk resolver.
+        $vlan9Signal = match ($resolved) {
+            'up' => 'up',
+            'down' => 'down',
+            default => (! $plan['allow_router'] && $prevStatus === LinkStatus::Down) ? 'down' : 'unknown',
+        };
+
+        $plan['status'] = $this->resolver->classify([
+            'ever_seen' => (bool) $plan['ever_seen'],
+            'pppoe_up' => (bool) $plan['pppoe_up'],
+            'too_old' => (bool) $plan['too_old'],
+            'vlan9' => $vlan9Signal,
+            'prev_status' => $prevStatus,
+            'in_grace' => false,
+        ]);
+        $plan['vlan9'] = match ($vlan9Signal) {
+            'up' => Vlan9State::Up,
+            'down' => Vlan9State::Down,
+            default => Vlan9State::Unknown,
+        };
+        $plan['vlan9_checked'] = true;
+
+        if ($vlan9Signal === 'up') {
+            $plan['last_vlan9_up_at'] = now();
+            $plan['vlan9_fail_count'] = 0;
+        } elseif ($vlan9Signal === 'down') {
+            $plan['vlan9_fail_count'] = (int) ($plan['prev']?->vlan9_fail_count ?? 0) + 1;
+        } elseif ($plan['vlan9_source'] === null || ! in_array($plan['vlan9_source'], ['probe', 'tr069', 'arp', 'arp-ping'], true)) {
+            $plan['vlan9_source'] = null;
+        }
+
+        // Insiden hanya untuk Down/Suspect (pppoe_issue ditangani self-check).
         $isTrouble = in_array($plan['status'], [LinkStatus::Down, LinkStatus::Suspect], true);
         $plan['newly'] = $isTrouble && ! $wasTrouble && $plan['newly_eligible'];
     }
@@ -559,7 +661,7 @@ class LinkStatusEvaluator
             'nas_ip' => $rad['nas_ip'] ?? ($prev?->nas_ip),
             'nas_port_id' => $rad['nas_port_id'] ?? ($prev?->nas_port_id),
             'status' => $status->value,
-            'down_detected_at' => in_array($status, [LinkStatus::Checking, LinkStatus::Down, LinkStatus::Suspect, LinkStatus::PppoeIssue], true)
+            'down_detected_at' => in_array($status, [LinkStatus::Checking, LinkStatus::Down, LinkStatus::Suspect, LinkStatus::PppoeIssue, LinkStatus::PppoeCheck, LinkStatus::SelfcheckManual], true)
                 ? $plan['down_detected_at']
                 : null,
         ];
@@ -574,6 +676,26 @@ class LinkStatusEvaluator
             $attrs['vlan9_state'] = $plan['vlan9'] instanceof Vlan9State ? $plan['vlan9']->value : $plan['vlan9'];
             $attrs['vlan9_checked_at'] = now();
             $attrs['vlan9_source'] = $plan['vlan9_source'];
+            if (array_key_exists('last_vlan9_up_at', $plan)) {
+                $attrs['last_vlan9_up_at'] = $plan['last_vlan9_up_at'];
+            }
+            $attrs['vlan9_fail_count'] = (int) ($plan['vlan9_fail_count'] ?? 0);
+        }
+
+        // v0.10.2 — field self-check (bila Fase 7 jalan untuk plan ini).
+        if (is_array($plan['sc'] ?? null)) {
+            foreach (['pppoe_source', 'pppoe_verified_at', 'pppoe_modem_status', 'selfcheck_state', 'selfcheck_attempts', 'selfcheck_last_attempt_at'] as $k) {
+                if (array_key_exists($k, $plan['sc'])) {
+                    $attrs[$k] = $plan['sc'][$k];
+                }
+            }
+        } elseif ($pppoeUp) {
+            // Kembali up via radacct → sumber radacct, bersihkan state self-check.
+            $attrs['pppoe_source'] = 'radacct';
+            if ($prev?->selfcheck_state !== null) {
+                $attrs['selfcheck_state'] = null;
+                $attrs['selfcheck_attempts'] = 0;
+            }
         }
 
         CustomerLinkState::withoutGlobalScopes()->updateOrCreate(

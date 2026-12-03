@@ -23,6 +23,16 @@
             <dt class="text-gray-500">VLAN 9 terakhir dicek</dt>
             <dd>{{ $linkState->vlan9CheckedSummary() }}</dd>
 
+            @if ($linkState->pppoeSourceLabel())
+                <dt class="text-gray-500">Sumber PPPoE</dt>
+                <dd>{{ $linkState->pppoeSourceLabel() }}</dd>
+            @endif
+
+            @if ($linkState->pppoeModemSummary())
+                <dt class="text-gray-500">Diagnosis modem</dt>
+                <dd class="text-xs">{{ $linkState->pppoeModemSummary() }}@if($linkState->pppoe_verified_at)<span class="text-gray-400"> · {{ $linkState->pppoe_verified_at->translatedFormat('d M H:i') }}</span>@endif</dd>
+            @endif
+
             @php
                 $mac = optional(\App\Models\CpeDevice::withoutGlobalScopes()->where('customer_id', $linkState->customer_id)->whereNotNull('mgmt_mac')->first())->mgmt_mac;
             @endphp
@@ -36,6 +46,44 @@
         </dl>
     @else
         <p class="text-sm text-gray-500">Belum ada data koneksi (menunggu siklus evaluasi).</p>
+    @endif
+
+    {{-- v0.10.2 Self-check PPPoE: tombol manual + riwayat aksi --}}
+    @if ($canSelfcheck && $cpeForSelfcheck)
+        <div class="mt-4 pt-3 border-t border-gray-100">
+            <div class="text-xs text-gray-500 mb-2">Self-check PPPoE</div>
+            @if ($isMixRadius)
+                <div class="mb-2 rounded bg-amber-50 text-amber-800 px-2 py-1 text-xs">
+                    Pelanggan ini auth lewat x86/MixRadius — password di BOSS mungkin BERBEDA dari MixRadius. Tempel ulang dapat memutus koneksi bila kredensial tidak cocok.
+                </div>
+            @endif
+            <div class="flex flex-wrap gap-2">
+                <button type="button" wire:click="manualRepush"
+                        wire:confirm="Tempel ulang kredensial PPPoE (Username+Password+Enable) ke modem?"
+                        class="px-3 py-1.5 text-xs border border-amber-300 text-amber-800 rounded-md hover:bg-amber-50">Tempel ulang PPPoE</button>
+                <button type="button" wire:click="manualRecreate"
+                        wire:confirm="Buat ulang WAN PPPoE internet (CT-COM)? Hanya untuk perangkat yang WAN-nya hilang/rusak."
+                        class="px-3 py-1.5 text-xs border border-purple-300 text-purple-800 rounded-md hover:bg-purple-50">Buat ulang WAN</button>
+                <button type="button" wire:click="manualReboot"
+                        wire:confirm="Reboot modem pelanggan ini sekarang?"
+                        class="px-3 py-1.5 text-xs border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50">Reboot</button>
+            </div>
+
+            @if ($selfcheckActions->isNotEmpty())
+                <div class="mt-3">
+                    <div class="text-xs text-gray-400 mb-1">Riwayat self-check</div>
+                    <ul class="space-y-1 text-xs">
+                        @foreach ($selfcheckActions as $a)
+                            <li class="flex items-start gap-2">
+                                <span class="text-gray-400 shrink-0">{{ $a->created_at->translatedFormat('d M H:i') }}</span>
+                                <span class="shrink-0">{{ $a->stepLabel() }} · {{ $a->modeLabel() }} · {{ $a->resultLabel() }}</span>
+                                @if ($a->reason)<span class="text-gray-500">— {{ $a->reason }}</span>@endif
+                            </li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
+        </div>
     @endif
 
     {{-- Port ODP --}}

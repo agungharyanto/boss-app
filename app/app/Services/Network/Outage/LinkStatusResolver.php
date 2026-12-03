@@ -34,7 +34,7 @@ class LinkStatusResolver
      * Status DASAR dari sinyal radacct + VLAN 9 (sebelum self-check).
      *
      * @param  array{ever_seen: bool, pppoe_up: bool, too_old: bool, vlan9: ?string, prev_status: ?LinkStatus, in_grace: bool}  $s
-     *                                                                                                                             vlan9: 'up'|'down'|'unknown'|null (null = tak dicek siklus ini)
+     *                                                                                                                              vlan9: 'up'|'down'|'unknown'|null (null = tak dicek siklus ini)
      */
     public function classify(array $s): LinkStatus
     {

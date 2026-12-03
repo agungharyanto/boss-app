@@ -162,7 +162,9 @@ class CpeDeviceStatusSyncServiceTest extends TestCase
         app(CpeDeviceStatusSyncService::class)->syncAll();
 
         Http::assertSent(function ($request) {
-            if (! str_contains($request->url(), '/tasks')) {
+            // v0.10.2 — net-nol: probe 202 memicu DELETE /tasks/{id}; hanya
+            // periksa POST probe-nya.
+            if ($request->method() !== 'POST' || ! str_contains($request->url(), '/tasks')) {
                 return false;
             }
 
@@ -188,7 +190,7 @@ class CpeDeviceStatusSyncServiceTest extends TestCase
         app(CpeDeviceStatusSyncService::class)->syncAll();
 
         Http::assertSent(function ($request) {
-            if (! str_contains($request->url(), '/tasks')) {
+            if ($request->method() !== 'POST' || ! str_contains($request->url(), '/tasks')) {
                 return false;
             }
 

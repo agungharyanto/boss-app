@@ -8,6 +8,7 @@ use App\Models\CpeDevice;
 use App\Models\CustomerLinkState;
 use App\Models\OdpPort;
 use App\Models\OutageIncident;
+use App\Models\OutageSelfcheckAction;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -111,7 +112,7 @@ class OutageIndex extends Component
                 'external' => $states->where('status', LinkStatus::OnlineExternal),
                 'manual' => $states->where('status', LinkStatus::SelfcheckManual),
             ];
-            $data['recentSelfcheck'] = \App\Models\OutageSelfcheckAction::with('customer')
+            $data['recentSelfcheck'] = OutageSelfcheckAction::with('customer')
                 ->latest('created_at')->limit(40)->get();
         }
 

@@ -7,10 +7,10 @@ use App\Models\CpeDevice;
 use App\Models\Customer;
 use App\Models\CustomerLinkState;
 use App\Models\OutageSelfcheckAction;
+use App\Models\OutageSetting;
 use App\Models\Subscription;
 use App\Services\Network\RadiusCredentialService;
 use App\Support\RadiusUsernameResolver;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -60,7 +60,7 @@ class OutageSelfCheckService
         Customer $customer,
         CpeDevice $cpe,
         array $ctx,
-        \App\Models\OutageSetting $setting,
+        OutageSetting $setting,
         ?int $performedBy = null,
     ): array {
         $mode = $this->mode($setting);
@@ -129,7 +129,7 @@ class OutageSelfCheckService
         if ($reason !== null) {
             $this->record($tenantId, $sub, $customer, $cpe, $mode, $step, 'skipped', $reason, $modem, null, $performedBy);
 
-            return $base + ['status' => LinkStatus::SelfcheckManual, 'selfcheck_state' => 'manual'];
+            return array_merge($base, ['status' => LinkStatus::SelfcheckManual, 'selfcheck_state' => 'manual']);
         }
 
         // Mode simulasi → hanya catat "akan …", NOL tulis.
@@ -222,7 +222,7 @@ class OutageSelfCheckService
             $this->record($tenantId, $sub, $customer, $cpe, 'otomatis', $step, 'failed',
                 'Gagal mengirim perintah: '.$e->getMessage(), $modem, null, $performedBy);
 
-            return $base + ['status' => LinkStatus::SelfcheckManual, 'selfcheck_state' => 'manual'];
+            return array_merge($base, ['status' => LinkStatus::SelfcheckManual, 'selfcheck_state' => 'manual']);
         }
 
         $this->record($tenantId, $sub, $customer, $cpe, 'otomatis', $step, 'success',
@@ -292,7 +292,7 @@ class OutageSelfCheckService
     }
 
     /** Guard laju (mode otomatis). null = lolos; selain itu alasan → ditunda. */
-    private function rateGuard(int $tenantId, CpeDevice $cpe, \App\Models\OutageSetting $setting): ?string
+    private function rateGuard(int $tenantId, CpeDevice $cpe, OutageSetting $setting): ?string
     {
         $cooldownHours = max(1, (int) $setting->selfcheck_cooldown_hours);
         $maxPerHour = max(1, (int) $setting->selfcheck_max_per_hour);
@@ -394,7 +394,7 @@ class OutageSelfCheckService
         ];
     }
 
-    private function mode(\App\Models\OutageSetting $setting): string
+    private function mode(OutageSetting $setting): string
     {
         return in_array($setting->selfcheck_mode, ['off', 'simulasi', 'otomatis'], true)
             ? $setting->selfcheck_mode

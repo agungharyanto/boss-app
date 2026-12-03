@@ -134,8 +134,22 @@ class LinkStatusEvaluator
             $plan['too_old'] = $tooOld;
 
             if (! $everSeen || $tooOld) {
-                $plan['status'] = LinkStatus::Unmonitored;
-                $plan['down_detected_at'] = null;
+                // v0.10.2.1 (M1 anti-flapping): status berbasis VLAN 9
+                // (online_vlan9/down/down_stale/suspect) HANYA berubah lewat
+                // sweep atau radacct. Dalam mode EVALUATE (per menit), jangan
+                // timpa vonis sweep terakhir selama masih segar (≤ 2× jendela
+                // sweep) — kalau tidak online_vlan9 di-reset ke unmonitored tiap
+                // menit (flapping unmonitored↔online_vlan9).
+                $sweepWindow = 2 * max(1, (int) $setting->vlan9_sweep_minutes);
+                if (! $sweep && $prev !== null && $this->sweepVerdictFresh($prev, $sweepWindow)) {
+                    $plan['status'] = $prev->status;
+                    $plan['down_detected_at'] = in_array($prev->status, [LinkStatus::Down, LinkStatus::DownStale], true)
+                        ? $prev->down_detected_at
+                        : null;
+                } else {
+                    $plan['status'] = LinkStatus::Unmonitored;
+                    $plan['down_detected_at'] = null;
+                }
             } elseif ($pppoeUp) {
                 $plan['status'] = LinkStatus::Online;
                 $plan['down_detected_at'] = null;
@@ -162,8 +176,8 @@ class LinkStatusEvaluator
                 $dueRecheck = $lastCheck === null || $lastCheck->lte(now()->subMinutes($recheckMinutes));
                 $plan['down_detected_at'] = $prev->down_detected_at ?? now();
                 if ($dueRecheck) {
-                    // down → hanya langkah 1-2 (tanpa router).
-                    $plan['allow_router'] = $prev->status !== LinkStatus::Down;
+                    // down/down_stale → hanya langkah 1-2 (tanpa router).
+                    $plan['allow_router'] = ! in_array($prev->status, [LinkStatus::Down, LinkStatus::DownStale], true);
                     $candidateIds[] = $sub->id;
                 } else {
                     $plan['status'] = $prev->status;
@@ -183,7 +197,7 @@ class LinkStatusEvaluator
                 if (! in_array($sub->id, $candidateIds, true)) {
                     $candidateIds[] = $sub->id;
                     $plans[$sub->id]['status'] = null;
-                    $plans[$sub->id]['allow_router'] = ($plans[$sub->id]['prev']?->status) !== LinkStatus::Down;
+                    $plans[$sub->id]['allow_router'] = ! in_array($plans[$sub->id]['prev']?->status, [LinkStatus::Down, LinkStatus::DownStale], true);
                 }
             }
         }
@@ -221,6 +235,11 @@ class LinkStatusEvaluator
             if ($plans[$subId]['resolved'] !== null) {
                 continue;
             }
+            // v0.10.2.1 (LANGKAH 2): PPPoE hidup (radacct up) menang atas VLAN 9 —
+            // jangan buang kuota CR untuk memverifikasinya; VLAN 9 cukup catatan.
+            if ($plans[$subId]['pppoe_up']) {
+                continue;
+            }
             if ($plans[$subId]['genieacs_id'] === null) {
                 continue;
             }
@@ -245,6 +264,11 @@ class LinkStatusEvaluator
         $byNas = [];
         foreach ($candidateIds as $subId) {
             if ($plans[$subId]['resolved'] !== null) {
+                continue;
+            }
+            // v0.10.2.1 (LANGKAH 2): PPPoE hidup → JANGAN login router hanya untuk
+            // cek VLAN 9 (sesi router mahal; PPPoE sudah bukti hidup).
+            if ($plans[$subId]['pppoe_up']) {
                 continue;
             }
             if (! $plans[$subId]['allow_router'] || $plans[$subId]['nas'] === null) {
@@ -288,7 +312,7 @@ class LinkStatusEvaluator
 
         // --- Fase 6: status final per kandidat (resolver = sumber logika tunggal) ---
         foreach ($candidateIds as $subId) {
-            $this->applyResolution($plans[$subId]);
+            $this->applyResolution($plans[$subId], $staleDownHours);
         }
 
         // --- Fase 7: self-check PPPoE (HANYA mode evaluate, selfcheck_mode != off) ---
@@ -304,10 +328,15 @@ class LinkStatusEvaluator
                     continue;
                 }
                 $prev = $plan['prev'];
-                $due = $status === LinkStatus::PppoeCheck
-                    || ($prev?->selfcheck_state === 'repaired_pending_verify')
-                    || $prev?->pppoe_verified_at === null
-                    || $prev->pppoe_verified_at->lte(now()->subMinutes($recheckMinutes));
+                // v0.10.2.1 (LANGKAH 3 histeresis): throttle verifikasi ke ≤ 1×
+                // per recheck_minutes berdasarkan selfcheck_last_attempt_at (diset
+                // tiap percobaan CR, 200 MAUPUN 202) — bukan per menit. Hasil CR
+                // 200 dengan sendirinya berlaku se-jendela ini (tak ditimpa 202
+                // berikutnya). repaired_pending_verify punya timer sendiri di
+                // service (verify_after_minutes) → selalu "due" di sini.
+                $due = ($prev?->selfcheck_state === 'repaired_pending_verify')
+                    || $prev?->selfcheck_last_attempt_at === null
+                    || $prev->selfcheck_last_attempt_at->lte(now()->subMinutes($recheckMinutes));
                 if (! $due) {
                     continue;
                 }
@@ -473,7 +502,7 @@ class LinkStatusEvaluator
      *
      * @param  array<string, mixed>  $plan  (by-ref)
      */
-    private function applyResolution(array &$plan): void
+    private function applyResolution(array &$plan, int $staleDownHours): void
     {
         $resolved = $plan['resolved'];
         $prevStatus = $plan['prev']?->status;
@@ -497,8 +526,20 @@ class LinkStatusEvaluator
         $vlan9Signal = match ($resolved) {
             'up' => 'up',
             'down' => 'down',
-            default => (! $plan['allow_router'] && $prevStatus === LinkStatus::Down) ? 'down' : 'unknown',
+            // Tak terjawab & tak boleh/berhasil router: pertahankan "down" untuk
+            // yang MEMANG sudah Down/DownStale (jangan turunkan ke suspect).
+            default => (! $plan['allow_router'] && in_array($prevStatus, [LinkStatus::Down, LinkStatus::DownStale], true)) ? 'down' : 'unknown',
         };
+
+        // v0.10.2.1 (LANGKAH 2): down_stale — Down terkonfirmasi TANPA sinyal
+        // hidup apa pun (radacct/probe/CR/router) > stale_down_hours. Sinyal
+        // hidup terakhir = max(last_vlan9_up_at, radacct last seen).
+        $downStale = false;
+        if ($vlan9Signal === 'down' && ! $plan['pppoe_up']) {
+            $aliveTimes = array_filter([$plan['last_vlan9_up_at'] ?? null, $plan['last_seen'] ?? null]);
+            $lastAlive = $aliveTimes === [] ? null : max($aliveTimes);
+            $downStale = $lastAlive === null || $lastAlive->lt(now()->subHours($staleDownHours));
+        }
 
         $plan['status'] = $this->resolver->classify([
             'ever_seen' => (bool) $plan['ever_seen'],
@@ -507,11 +548,14 @@ class LinkStatusEvaluator
             'vlan9' => $vlan9Signal,
             'prev_status' => $prevStatus,
             'in_grace' => false,
+            'down_stale' => $downStale,
         ]);
         $plan['vlan9'] = match ($vlan9Signal) {
             'up' => Vlan9State::Up,
             'down' => Vlan9State::Down,
-            default => Vlan9State::Unknown,
+            // PPPoE hidup tapi VLAN 9 tak terjangkau → catatan 'unreachable'
+            // (LANGKAH 2), bukan 'unknown'.
+            default => $plan['pppoe_up'] ? Vlan9State::Unreachable : Vlan9State::Unknown,
         };
         $plan['vlan9_checked'] = true;
 
@@ -527,6 +571,26 @@ class LinkStatusEvaluator
         // Insiden hanya untuk Down/Suspect (pppoe_issue ditangani self-check).
         $isTrouble = in_array($plan['status'], [LinkStatus::Down, LinkStatus::Suspect], true);
         $plan['newly'] = $isTrouble && ! $wasTrouble && $plan['newly_eligible'];
+    }
+
+    /**
+     * v0.10.2.1 (M1): vonis sweep terakhir masih segar? Dipakai mode EVALUATE
+     * untuk mempertahankan status berbasis VLAN 9 (online_vlan9/down/down_stale/
+     * suspect) alih-alih menimpanya ke unmonitored tiap menit. online_vlan9
+     * digerbang last_vlan9_up_at (sesuai spec "≤ 2× vlan9_sweep_minutes");
+     * down/down_stale/suspect digerbang vlan9_checked_at (waktu sweep menyentuh).
+     */
+    private function sweepVerdictFresh(CustomerLinkState $prev, int $windowMinutes): bool
+    {
+        $floor = now()->subMinutes($windowMinutes);
+        if ($prev->status === LinkStatus::OnlineVlan9) {
+            return $prev->last_vlan9_up_at !== null && $prev->last_vlan9_up_at->gte($floor);
+        }
+        if (in_array($prev->status, [LinkStatus::Down, LinkStatus::DownStale, LinkStatus::Suspect], true)) {
+            return $prev->vlan9_checked_at !== null && $prev->vlan9_checked_at->gte($floor);
+        }
+
+        return false;
     }
 
     private function mgmtTargetFor(Subscription $sub): ?CpeDevice
@@ -661,7 +725,7 @@ class LinkStatusEvaluator
             'nas_ip' => $rad['nas_ip'] ?? ($prev?->nas_ip),
             'nas_port_id' => $rad['nas_port_id'] ?? ($prev?->nas_port_id),
             'status' => $status->value,
-            'down_detected_at' => in_array($status, [LinkStatus::Checking, LinkStatus::Down, LinkStatus::Suspect, LinkStatus::PppoeIssue, LinkStatus::PppoeCheck, LinkStatus::SelfcheckManual], true)
+            'down_detected_at' => in_array($status, [LinkStatus::Checking, LinkStatus::Down, LinkStatus::DownStale, LinkStatus::Suspect, LinkStatus::PppoeIssue, LinkStatus::PppoeCheck, LinkStatus::SelfcheckManual], true)
                 ? $plan['down_detected_at']
                 : null,
         ];

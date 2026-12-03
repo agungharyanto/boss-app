@@ -250,4 +250,63 @@ class OutageSelfCheckServiceTest extends TestCase
 
         $this->assertSame(0, OutageSelfcheckAction::where('step', 'reboot_manual')->count());
     }
+
+    // --- v0.10.2.1 LANGKAH 3 histeresis 200/202 ---
+
+    /** Satu CR 202 (<3) MEMPERTAHANKAN status sebelumnya — tak pindah grup. */
+    public function test_single_202_keeps_previous_status_and_counts(): void
+    {
+        [$t, $c, $s, $cpe] = $this->make('h1');
+        $this->writer->reads[$cpe->genieacs_device_id] = ['verified' => false, 'http' => 202];
+        $prev = $this->prev($t, $c, $s, '172.23.195.6', ['status' => LinkStatus::PppoeIssue->value, 'selfcheck_attempts' => 0]);
+
+        $res = $this->runCheck($t, $c, $s, $cpe, 'simulasi', $prev);
+
+        $this->assertSame(LinkStatus::PppoeIssue, $res['status']);
+        $this->assertSame(1, $res['selfcheck_attempts']);
+        $this->assertArrayHasKey('selfcheck_last_attempt_at', $res);
+        $this->assertSame([], $this->writer->writes);
+    }
+
+    /** 202 TIDAK menurunkan online_external. */
+    public function test_202_does_not_demote_online_external(): void
+    {
+        [$t, $c, $s, $cpe] = $this->make('h2');
+        $this->writer->reads[$cpe->genieacs_device_id] = ['verified' => false, 'http' => 202];
+        $prev = $this->prev($t, $c, $s, '172.23.195.6', ['status' => LinkStatus::OnlineExternal->value, 'selfcheck_attempts' => 1]);
+
+        $res = $this->runCheck($t, $c, $s, $cpe, 'simulasi', $prev);
+
+        $this->assertSame(LinkStatus::OnlineExternal, $res['status']);
+        $this->assertSame(2, $res['selfcheck_attempts']);
+    }
+
+    /** 3 CR 202 BERURUTAN → selfcheck_manual. */
+    public function test_three_consecutive_202_becomes_selfcheck_manual(): void
+    {
+        [$t, $c, $s, $cpe] = $this->make('h3');
+        $this->writer->reads[$cpe->genieacs_device_id] = ['verified' => false, 'http' => 202];
+        $prev = $this->prev($t, $c, $s, '172.23.195.6', ['status' => LinkStatus::PppoeIssue->value, 'selfcheck_attempts' => 2]);
+
+        $res = $this->runCheck($t, $c, $s, $cpe, 'simulasi', $prev);
+
+        $this->assertSame(LinkStatus::SelfcheckManual, $res['status']);
+        $this->assertSame(3, $res['selfcheck_attempts']);
+        $this->assertSame('unverifiable', $res['selfcheck_state']);
+    }
+
+    /** CR 200 me-RESET hitungan 202 (manual → issue dengan attempts=0). */
+    public function test_cr_200_resets_the_202_counter(): void
+    {
+        [$t, $c, $s, $cpe] = $this->make('h4');
+        // 200 terverifikasi, tidak tersambung → pppoe_issue (eligible CT-COM).
+        $this->writer->reads[$cpe->genieacs_device_id] = ['verified' => true, 'connected' => false, 'has_ip' => false];
+        $prev = $this->prev($t, $c, $s, '172.23.195.6', ['status' => LinkStatus::SelfcheckManual->value, 'selfcheck_attempts' => 2]);
+
+        $res = $this->runCheck($t, $c, $s, $cpe, 'simulasi', $prev);
+
+        $this->assertSame(LinkStatus::PppoeIssue, $res['status']);
+        $this->assertSame(0, $res['selfcheck_attempts']);
+        $this->assertArrayHasKey('selfcheck_last_attempt_at', $res);
+    }
 }

@@ -10,6 +10,7 @@ enum Vlan9State: string
     case Up = 'up';
     case Down = 'down';
     case Unknown = 'unknown';
+    case Unreachable = 'unreachable';
 
     public function label(): string
     {
@@ -17,6 +18,7 @@ enum Vlan9State: string
             self::Up => 'Terjawab (ARP)',
             self::Down => 'Tidak menjawab',
             self::Unknown => 'Belum diperiksa',
+            self::Unreachable => 'Tak terjangkau (PPPoE hidup)',
         };
     }
 }

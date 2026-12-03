@@ -9,6 +9,7 @@ use App\Models\CpeDevice;
 use App\Models\Customer;
 use App\Models\CustomerLinkState;
 use App\Models\Nas;
+use App\Models\OutageLinkTransition;
 use App\Models\OutageSetting;
 use App\Models\Subscription;
 use App\Models\Tenant;
@@ -450,5 +451,121 @@ class LinkStatusEvaluatorTest extends TestCase
             $events->contains(fn ($c) => str_contains($c, 'outage:learn-mgmt-mac')),
             'outage:learn-mgmt-mac TIDAK boleh dijadwalkan di EVALUATOR 2.'
         );
+    }
+
+    // --- v0.10.2.1 PERBAIKAN STABILITAS ---
+
+    /** M1: online_vlan9 (hasil sweep) bertahan lintas evaluate dalam 2× jendela sweep. */
+    public function test_online_vlan9_persists_across_evaluate_within_sweep_window(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $this->nas($tenant);
+        $sub = $this->makeSub($tenant, 'u1', '10.1.0.50', 'OUI-X-u1', '10.1.0.50');
+        // never seen di radacct + probe VLAN 9 up → online_vlan9 (via sweep).
+        $this->sidecar->results['10.1.0.50'] = ['tcp_ok' => true];
+
+        $this->evaluate($tenant->id, 'sweep');
+        $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
+        $this->assertSame(LinkStatus::OnlineVlan9, $ls->status);
+
+        $before = OutageLinkTransition::count();
+        $this->evaluate($tenant->id); // mode evaluate (tanpa probe VLAN 9)
+        $ls->refresh();
+        $this->assertSame(LinkStatus::OnlineVlan9, $ls->status, 'online_vlan9 tak boleh di-reset ke unmonitored tiap menit.');
+        $this->assertSame($before, OutageLinkTransition::count(), 'status sama → tak ada transisi tercatat.');
+    }
+
+    /** M1: setelah lewat 2× jendela sweep tanpa sweep baru → kembali unmonitored. */
+    public function test_online_vlan9_reverts_to_unmonitored_after_sweep_window(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $this->nas($tenant);
+        $sub = $this->makeSub($tenant, 'u1', '10.1.0.50', 'OUI-X-u1', '10.1.0.50');
+        $this->sidecar->results['10.1.0.50'] = ['tcp_ok' => true];
+
+        $this->evaluate($tenant->id, 'sweep');
+        $this->assertSame(LinkStatus::OnlineVlan9, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
+
+        $this->travel(11)->minutes(); // > 2× vlan9_sweep_minutes (5)
+        $this->evaluate($tenant->id);
+        $this->assertSame(LinkStatus::Unmonitored, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
+    }
+
+    /** M3/LANGKAH 2: radacct up menang; VLAN 9 diam → online, tanpa router/CR, catatan unreachable. */
+    public function test_radacct_up_with_silent_vlan9_is_online_no_router_no_cr(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $this->nas($tenant);
+        $sub = $this->makeSub($tenant, 'u1', '10.1.0.50', 'OUI-X-u1', '10.1.0.50');
+        $this->reader->history[] = 'u1';
+        $this->reader->latest['u1'] = $this->up('u1'); // radacct up
+        $this->genie->crUp['OUI-X-u1'] = true; // CR akan up — TAPI harus di-skip
+
+        $this->evaluate($tenant->id, 'sweep');
+
+        $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
+        $this->assertSame(LinkStatus::Online, $ls->status);
+        $this->assertSame(Vlan9State::Unreachable, $ls->vlan9_state, 'PPPoE hidup + VLAN 9 diam → catatan unreachable.');
+        $this->assertSame([], $this->gateway->batchCallsByNas, 'PPPoE hidup → tanpa login router.');
+        $this->assertSame(0, $this->genie->crCalls, 'PPPoE hidup → tanpa connection request.');
+    }
+
+    /** LANGKAH 2: Down > stale_down_hours tanpa sinyal hidup → down_stale, tanpa insiden. */
+    public function test_down_over_stale_hours_without_signal_is_down_stale(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $this->nas($tenant);
+        $sub = $this->makeSub($tenant, 'u1', '10.1.0.50', 'OUI-X-u1', '10.1.0.50');
+        $this->reader->history[] = 'u1';
+        $old = now()->subDays(2); // > 24 jam, < 7 hari (bukan unmonitored)
+        $this->reader->latest['u1'] = ['pppoe_up' => false, 'terminate_cause' => 'User-Request', 'nas_ip' => '172.23.195.6', 'nas_port_id' => 'vlan10', 'started_at' => $old, 'updated_at' => $old];
+        CustomerLinkState::create([
+            'tenant_id' => $tenant->id, 'customer_id' => $sub->customer_id, 'subscription_id' => $sub->id,
+            'pppoe_username' => 'u1', 'pppoe_up' => false, 'status' => LinkStatus::Down->value,
+            'down_detected_at' => $old, 'vlan9_state' => Vlan9State::Down->value,
+            'vlan9_checked_at' => now()->subMinutes(30), 'last_vlan9_up_at' => null, 'nas_ip' => '172.23.195.6',
+        ]);
+
+        $res = $this->evaluate($tenant->id); // evaluate; probe diam, CR gagal, router skip (Down)
+
+        $ls = CustomerLinkState::where('subscription_id', $sub->id)->first();
+        $this->assertSame(LinkStatus::DownStale, $ls->status);
+        $this->assertSame([], $this->gateway->batchCallsByNas, 'Down → tak login router.');
+        $this->assertSame([], $res['newly_troubled'], 'down_stale tak membuka insiden pelanggan baru.');
+    }
+
+    /** Recent Down (sinyal hidup < 24 jam) tetap Down, BUKAN down_stale. */
+    public function test_recent_down_with_fresh_signal_stays_down_not_stale(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $this->nas($tenant);
+        $sub = $this->makeSub($tenant, 'u1', '10.1.0.50', 'OUI-X-u1', '10.1.0.50');
+        $this->reader->history[] = 'u1';
+        $this->reader->latest['u1'] = $this->down('User-Request'); // updated_at = now
+        CustomerLinkState::create([
+            'tenant_id' => $tenant->id, 'customer_id' => $sub->customer_id, 'subscription_id' => $sub->id,
+            'pppoe_username' => 'u1', 'pppoe_up' => false, 'status' => LinkStatus::Down->value,
+            'down_detected_at' => now()->subHours(2), 'vlan9_state' => Vlan9State::Down->value,
+            'vlan9_checked_at' => now()->subMinutes(30), 'last_vlan9_up_at' => now()->subHours(2), 'nas_ip' => '172.23.195.6',
+        ]);
+
+        $this->evaluate($tenant->id);
+
+        $this->assertSame(LinkStatus::Down, CustomerLinkState::where('subscription_id', $sub->id)->first()->status);
+    }
+
+    /** Tak ada transisi tercatat bila status tidak berubah. */
+    public function test_no_transition_recorded_when_status_unchanged(): void
+    {
+        $tenant = Tenant::factory()->create();
+        $this->nas($tenant);
+        $sub = $this->makeSub($tenant, 'u1');
+        $this->reader->history[] = 'u1';
+        $this->reader->latest['u1'] = $this->up('u1');
+
+        $this->evaluate($tenant->id); // null -> online (1 transisi)
+        $count = OutageLinkTransition::count();
+        $this->evaluate($tenant->id); // tetap online
+        $this->assertSame($count, OutageLinkTransition::count());
     }
 }

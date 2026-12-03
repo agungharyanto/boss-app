@@ -19,9 +19,20 @@ class LinkStatusResolverTest extends TestCase
         ], $s));
     }
 
-    public function test_vlan9_down_is_down_regardless_of_radacct(): void
+    public function test_radacct_up_beats_vlan9_down(): void
     {
-        $this->assertSame(LinkStatus::Down, $this->classify(['vlan9' => 'down', 'pppoe_up' => true]));
+        // v0.10.2.1 (M3): PPPoE hidup menang — Down HANYA bila radacct tidak up.
+        $this->assertSame(LinkStatus::Online, $this->classify(['vlan9' => 'down', 'pppoe_up' => true]));
+    }
+
+    public function test_vlan9_down_without_radacct_is_down(): void
+    {
+        $this->assertSame(LinkStatus::Down, $this->classify(['vlan9' => 'down', 'pppoe_up' => false]));
+    }
+
+    public function test_vlan9_down_stale_is_down_stale(): void
+    {
+        $this->assertSame(LinkStatus::DownStale, $this->classify(['vlan9' => 'down', 'pppoe_up' => false, 'down_stale' => true]));
     }
 
     public function test_radacct_up_is_online(): void

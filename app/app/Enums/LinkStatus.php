@@ -25,6 +25,7 @@ enum LinkStatus: string
     case PppoeIssue = 'pppoe_issue';
     case SelfcheckManual = 'selfcheck_manual';
     case Down = 'down';
+    case DownStale = 'down_stale';
     case Suspect = 'suspect';
     case Unmonitored = 'unmonitored';
 
@@ -39,6 +40,7 @@ enum LinkStatus: string
             self::PppoeIssue => 'PPPoE Bermasalah',
             self::SelfcheckManual => 'Perlu tindakan manual',
             self::Down => 'Down',
+            self::DownStale => 'Down lama',
             self::Suspect => 'Diduga Down',
             self::Unmonitored => 'Tidak Terpantau',
         };
@@ -59,6 +61,7 @@ enum LinkStatus: string
             self::PppoeIssue => 'bg-amber-100 text-amber-800',
             self::SelfcheckManual => 'bg-purple-100 text-purple-800',
             self::Down => 'bg-red-100 text-red-800',
+            self::DownStale => 'bg-stone-200 text-stone-700',
             self::Suspect => 'bg-orange-100 text-orange-800',
             self::Unmonitored => 'bg-gray-100 text-gray-700',
         };
@@ -69,6 +72,8 @@ enum LinkStatus: string
      * Tidak Terpantau) — dipakai korelasi insiden. online_vlan9/online_external
      * TIDAK bermasalah (koneksi pelanggan hidup); pppoe_check adalah transisi
      * (menunggu verifikasi) — bukan insiden sampai terbukti pppoe_issue/down.
+     * v0.10.2.1: down_stale (down lama > stale_down_hours tanpa sinyal hidup)
+     * SENGAJA bukan trouble — tak membuka insiden & tak ikut korelasi massal.
      */
     public function isTrouble(): bool
     {

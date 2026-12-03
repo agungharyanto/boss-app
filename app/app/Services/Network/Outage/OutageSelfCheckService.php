@@ -92,18 +92,26 @@ class OutageSelfCheckService
         $modem = $this->modemStatus($read);
 
         if (! ($read['verified'] ?? false)) {
-            // CR 202 / gagal → tak bisa verifikasi siklus ini.
+            // v0.10.2.1 (LANGKAH 3 histeresis): CR 202/gagal = TAK ADA info baru.
+            // Hitung 202 BERURUTAN (di-reset oleh CR 200 di cabang bawah). Hanya
+            // setelah 3× 202 berurutan → selfcheck_manual. Di bawah 3,
+            // PERTAHANKAN status sebelumnya (jangan pindah grup) — cegah osilasi
+            // pppoe_issue↔selfcheck_manual (kasus Dita).
             $attempts++;
             if ($attempts >= 3) {
                 $this->record($tenantId, $sub, $customer, $cpe, $mode, 'verify', 'failed',
-                    'Tidak bisa diverifikasi (connection request gagal/202 3x).', $modem, null, $performedBy);
+                    'Tidak bisa diverifikasi (connection request 202/gagal 3× berurutan).', $modem, null, $performedBy);
 
                 return ['cr_used' => 1, 'status' => LinkStatus::SelfcheckManual, 'selfcheck_state' => 'unverifiable',
-                    'selfcheck_attempts' => $attempts, 'pppoe_source' => 'unknown'];
+                    'selfcheck_attempts' => $attempts, 'selfcheck_last_attempt_at' => now(), 'pppoe_source' => 'unknown'];
             }
 
-            return ['cr_used' => 1, 'status' => LinkStatus::PppoeCheck, 'selfcheck_state' => 'verify_failed',
-                'selfcheck_attempts' => $attempts];
+            $keep = in_array($prev?->status, [LinkStatus::PppoeIssue, LinkStatus::OnlineExternal, LinkStatus::SelfcheckManual, LinkStatus::PppoeCheck], true)
+                ? $prev->status
+                : LinkStatus::PppoeCheck;
+
+            return ['cr_used' => 1, 'status' => $keep, 'selfcheck_state' => 'verify_failed',
+                'selfcheck_attempts' => $attempts, 'selfcheck_last_attempt_at' => now()];
         }
 
         // Fresh (CR 200).
@@ -113,12 +121,15 @@ class OutageSelfCheckService
 
             return ['cr_used' => 1, 'status' => LinkStatus::OnlineExternal, 'pppoe_source' => 'external',
                 'pppoe_verified_at' => now(), 'pppoe_modem_status' => $modem,
-                'selfcheck_state' => null, 'selfcheck_attempts' => 0];
+                'selfcheck_state' => null, 'selfcheck_attempts' => 0, 'selfcheck_last_attempt_at' => now()];
         }
 
         // Terverifikasi TIDAK tersambung → pppoe_issue (verified) → tangga.
+        // CR 200 me-RESET hitungan 202 berurutan (selfcheck_attempts=0) +
+        // menandai percobaan (selfcheck_last_attempt_at) untuk throttle evaluator.
         $base = ['cr_used' => 1, 'status' => LinkStatus::PppoeIssue, 'pppoe_source' => 'unknown',
-            'pppoe_verified_at' => now(), 'pppoe_modem_status' => $modem];
+            'pppoe_verified_at' => now(), 'pppoe_modem_status' => $modem,
+            'selfcheck_attempts' => 0, 'selfcheck_last_attempt_at' => now()];
 
         // Guard kelayakan.
         $step = (! ($read['wan_present'] ?? false) || ($read['enable'] ?? null) === false)
@@ -230,8 +241,8 @@ class OutageSelfCheckService
             $modem, $taskId, $performedBy);
         $this->logCpeAction($cpe, $step, $taskId, $performedBy);
 
-        return $base + ['selfcheck_state' => 'repaired_pending_verify', 'selfcheck_last_attempt_at' => now(),
-            'selfcheck_attempts' => 1];
+        return array_merge($base, ['selfcheck_state' => 'repaired_pending_verify', 'selfcheck_last_attempt_at' => now(),
+            'selfcheck_attempts' => 1]);
     }
 
     /** @return array<string, mixed> */
@@ -242,7 +253,8 @@ class OutageSelfCheckService
                 'Pasca-perbaikan: radacct kembali up.', null, null, $performedBy);
 
             return ['cr_used' => 0, 'status' => LinkStatus::Online, 'pppoe_source' => 'radacct',
-                'selfcheck_state' => null, 'selfcheck_attempts' => 0, 'pppoe_verified_at' => now()];
+                'selfcheck_state' => null, 'selfcheck_attempts' => 0, 'pppoe_verified_at' => now(),
+                'selfcheck_last_attempt_at' => now()];
         }
 
         $read = $this->writer->readWanPppoe($cpe, $crTimeout, $radcheckUser);
@@ -253,14 +265,14 @@ class OutageSelfCheckService
 
             return ['cr_used' => 1, 'status' => LinkStatus::OnlineExternal, 'pppoe_source' => 'external',
                 'pppoe_verified_at' => now(), 'pppoe_modem_status' => $modem,
-                'selfcheck_state' => null, 'selfcheck_attempts' => 0];
+                'selfcheck_state' => null, 'selfcheck_attempts' => 0, 'selfcheck_last_attempt_at' => now()];
         }
 
         $this->record($tenantId, $sub, $customer, $cpe, 'otomatis', 'verify', 'failed',
             'Pasca-perbaikan masih tidak tersambung — perlu tindakan manual.', $modem, null, $performedBy);
 
         return ['cr_used' => 1, 'status' => LinkStatus::SelfcheckManual, 'selfcheck_state' => 'manual',
-            'pppoe_modem_status' => $modem];
+            'pppoe_modem_status' => $modem, 'selfcheck_last_attempt_at' => now()];
     }
 
     /**

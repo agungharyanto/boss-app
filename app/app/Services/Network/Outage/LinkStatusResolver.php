@@ -33,21 +33,26 @@ class LinkStatusResolver
     /**
      * Status DASAR dari sinyal radacct + VLAN 9 (sebelum self-check).
      *
-     * @param  array{ever_seen: bool, pppoe_up: bool, too_old: bool, vlan9: ?string, prev_status: ?LinkStatus, in_grace: bool}  $s
-     *                                                                                                                              vlan9: 'up'|'down'|'unknown'|null (null = tak dicek siklus ini)
+     * @param  array{ever_seen: bool, pppoe_up: bool, too_old: bool, vlan9: ?string, prev_status: ?LinkStatus, in_grace: bool, down_stale?: bool}  $s
+     *                                                                                                                                                 vlan9: 'up'|'down'|'unknown'|null (null = tak dicek siklus ini);
+     *                                                                                                                                                 down_stale: true = down lama tanpa sinyal hidup > stale_down_hours
      */
     public function classify(array $s): LinkStatus
     {
         $vlan9 = $s['vlan9'] ?? null;
 
-        // 1. VLAN 9 down terkonfirmasi → Down, apa pun kata radacct.
-        if ($vlan9 === 'down') {
-            return LinkStatus::Down;
-        }
-
-        // 2. radacct up → Online (ground truth saat sesi memang hidup).
+        // 1. PPPoE hidup (radacct) = ground truth → Online, APA PUN kata VLAN 9.
+        //    v0.10.2.1 (M3): "Down hanya bila VLAN 9 mati DAN radacct tidak up" —
+        //    pppoe_up dicek SEBELUM vlan9==='down' (dulu terbalik → Down palsu
+        //    untuk pelanggan yang radacct-up tapi probe VLAN 9-nya gagal).
         if ($s['pppoe_up']) {
             return LinkStatus::Online;
+        }
+
+        // 2. VLAN 9 down terkonfirmasi (radacct tidak up) → Down; atau DownStale
+        //    bila sudah lama tanpa sinyal hidup apa pun (> stale_down_hours).
+        if ($vlan9 === 'down') {
+            return ($s['down_stale'] ?? false) ? LinkStatus::DownStale : LinkStatus::Down;
         }
 
         // 3. VLAN 9 hidup (probe/CR/arp) tapi radacct TIDAK up.

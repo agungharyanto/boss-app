@@ -168,8 +168,11 @@ return [
         'boss_radius_nas_ips' => array_filter(array_map('trim', explode(',', (string) env('OUTAGE_BOSS_RADIUS_NAS_IPS', '172.23.195.6')))),
         // Prefix serial data-model CT-COM (jalur repush/recreate dikenal).
         'selfcheck_ctcom_prefixes' => array_filter(array_map('trim', explode(',', (string) env('OUTAGE_SELFCHECK_CTCOM_PREFIXES', 'ZICG,CMDC,CIOT,RTEG,MONU,ZTEG,GGCL,A4F33B,F86CE1,CMDCA')))),
-        // Batas keras jumlah self-check (verifikasi CR) per siklus — anti-banjir.
-        'selfcheck_max_per_cycle' => (int) env('OUTAGE_SELFCHECK_MAX_PER_CYCLE', 20),
+        // Batas keras jumlah self-check (verifikasi CR, sekuensial ~3s/CR) per
+        // siklus evaluate — anti-banjir + menjaga durasi evaluate wajar. 8 CR
+        // ≈ ~30s; backlog diverifikasi lintas beberapa siklus (window recheck
+        // 15 menit). Naikkan bila perlu throughput verifikasi lebih cepat.
+        'selfcheck_max_per_cycle' => (int) env('OUTAGE_SELFCHECK_MAX_PER_CYCLE', 8),
     ],
 
     // v0.6.2 OpenVPN provisioning — these paths are the boss-app side of

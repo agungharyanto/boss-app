@@ -69,14 +69,15 @@ class LinkStatusResolver
             return LinkStatus::OnlineVlan9;
         }
 
-        // 4. VLAN 9 dicek tapi tak bisa dipastikan (router tak jawab) → Diduga.
-        if ($vlan9 === 'unknown') {
-            return LinkStatus::Suspect;
-        }
-
-        // 5. VLAN 9 TIDAK dicek siklus ini (null).
+        // 4/5. VLAN 9 unknown (router tak jawab) ATAU tak dicek (null). Jika
+        // pelanggan tak pernah di radacct / sudah basi → Unmonitored (jangan
+        // cap Suspect pelanggan tak-terpantau yang terseret sweep tanpa CRU).
         if (! $s['ever_seen'] || $s['too_old']) {
             return LinkStatus::Unmonitored;
+        }
+        // Pernah terpantau tapi VLAN 9 tak bisa dipastikan → Diduga down.
+        if ($vlan9 === 'unknown') {
+            return LinkStatus::Suspect;
         }
         if ($s['in_grace']) {
             return LinkStatus::Checking;

@@ -32,6 +32,8 @@ final class WhatsappGroupCategory
             WhatsappEventType::WorkOrderCompleted->value => 'WO Selesai (+ Foto)',
             // v0.13.4.2.3 — pemicu OMCI/ZTP gagal saat aktivasi (ke grup/admin).
             WhatsappEventType::OnuProvisioningFailed->value => 'Provisioning OLT/ONU Gagal',
+            // v0.10.3 — alert gangguan massal + percakapan 2 arah ke grup teknisi.
+            WhatsappEventType::OutageGroupAlert->value => 'Gangguan Massal (Grup Teknisi)',
         ];
     }
 

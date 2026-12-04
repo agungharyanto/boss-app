@@ -260,11 +260,19 @@ class CpeDeviceStatusSyncService
         $root = $device->tr069_root ?? Tr069Root::InternetGatewayDevice;
 
         try {
-            $this->genieAcsClient->sendTask(
+            // v0.10.2 — pola net-nol: task getParameterValues dengan
+            // connection_request; bila device TIDAK Inform (HTTP 202/bukan
+            // 200), task TIDAK selesai dan mengantre → HAPUS task-nya supaya
+            // antrean GenieACS tak bocor ±63/15 menit (temuan audit v0.10.2).
+            // Tidak menyentuh task LAMA — hanya yang kita buat di sini.
+            $res = $this->genieAcsClient->sendTask(
                 $device->genieacs_device_id,
                 ['name' => 'getParameterValues', 'parameterNames' => ["{$root->value}.DeviceInfo.SerialNumber"]],
                 connectionRequest: true,
             );
+            if (($res['http_status'] ?? null) !== 200 && ! empty($res['task_id'])) {
+                $this->genieAcsClient->deleteTask((string) $res['task_id']);
+            }
         } catch (Throwable $e) {
             // Enqueue failure is logged but never fatal to the run — a
             // device whose probe couldn't even be sent simply won't show a

@@ -10854,3 +10854,47 @@ memakai pelanggan nyata (read-only evaluate), tidak membuat entitas TEST.
   `connectionRequestProbe` Outage sendiri net-nol karena `deleteTask`).
 - Retensi `radacct` (`radius_db`) belum ada.
 - Uji HTTP 200 halaman admin oleh Claude Code tak mungkin tanpa akun → diverifikasi manual oleh Agung.
+
+## Outage Engine — Sweep VLAN 9 berkala + Self-check PPPoE + Stabilitas Status (v0.10.2)
+
+Sub-versi kedua cluster v0.10.0. Menutup gap ~210 pelanggan "Tidak Terpantau" (PPPoE tidak lewat accounting
+`boss-radius`): `outage:vlan9-sweep` (penentu Down berkala untuk SEMUA pelanggan ber-CRU) + `OutageSelfCheckService`
+(verifikasi + perbaikan PPPoE mandiri). Diuji Agung via UI/HP, disetujui, merged `develop`→`main`, tagged
+`v0.10.2`. **`selfcheck_mode` tenant 1 = `simulasi`** (diatur Agung di `/settings/outage` — nol tulis ke modem;
+self-check hanya MENULIS pada mode `otomatis`).
+
+**GOTCHA permanen — pakai ulang untuk setiap gate berbasis jadwal di codebase ini:**
+- **Carbon 3 `now()->diffInMinutes($lalu)` BERTANDA** (negatif untuk `$lalu` di masa lalu). Dipakai sebagai
+  gate interval (`now()->diffInMinutes($last) < $interval`) → "negatif < 5" SELALU true → perintah terjadwal
+  **skip SELAMANYA** setelah run pertama. Ini akar `online_vlan9` runtuh 25→0 di soak pertama v0.10.2.1.
+  **JANGAN pakai `diffInMinutes` untuk gate jadwal — bandingkan instan eksplisit** (`$lastAt->gt(now()->subMinutes($interval))`).
+  Kelas bug yang sama dengan `diffInHours`/`diffInMinutes` bertanda yang berulang di codebase ini.
+- **radacct up MENGALAHKAN VLAN 9 down** — `LinkStatusResolver::classify()` cek `pppoe_up → Online` SEBELUM
+  `vlan9==='down'`. Down hanya bila VLAN 9 mati terkonfirmasi DAN radacct TIDAK up. Kalau VLAN 9 tak terjangkau
+  tapi radacct hidup → `vlan9_state=unreachable` (catatan, tanpa insiden/router).
+- **Status berbasis VLAN 9 berasal dari SWEEP, bukan evaluate.** `outage:vlan9-sweep` (tiap 5 menit) yang
+  memvonis `online_vlan9`/`down`/`down_stale`/`suspect`; `outage:evaluate` (tiap menit) MEMPERTAHANKAN vonis itu
+  selama segar (≤ 2× `vlan9_sweep_minutes`, `sweepVerdictFresh`), tidak menimpanya jadi `unmonitored` tiap menit.
+  Di luar jendela segar → `unmonitored`. Mengubah status hanya lewat sweep atau radacct. Transisi hanya dicatat
+  bila status BENAR-BENAR berubah.
+- **Connection request GenieACS Outage timeout HTTP ~5–10 s dan WAJIB `deleteTask`** untuk respons 202 (device
+  tak Inform dalam window) → antrean task net-nol. NBI internal tunggu CR ~2 s FIXED (tak bisa diubah via query
+  param) — **JANGAN tiru `Sleep::for(90)` `CpeDeviceStatusSyncService`** di jalur Outage.
+- **Self-check hanya MENULIS pada mode `otomatis`** (recreate WAN CT-COM / tempel ulang radcheck). Mode `simulasi`
+  mencatat niat tanpa menulis; mode `off` tak jalan. Semua guard WAJIB dilewati sebelum tulis: verifikasi segar,
+  radcheck lengkap, auth boss-radius, vendor CT-COM, bukan insiden massal, cooldown 6 jam, maks 10/jam,
+  pengecualian. Tanpa reboot otomatis.
+- **`down_stale` ("Down lama")** TIDAK buka insiden & TIDAK ikut korelasi massal (sengaja dikecualikan dari
+  `isTrouble()`/`isHealthy()`) — Down terkonfirmasi tanpa sinyal hidup >24 jam; kembali normal saat ada sinyal.
+- **Histeresis CR 200/202:** `selfcheck_manual` hanya setelah 3× CR 202 beruntun TANPA 200 di antaranya; CR 200
+  me-reset hitungan; CR 200 valid 15 menit (tidak ditimpa 202 dalam window). Satu pelanggan di satu grup saja.
+- **PHP `+` pada array TIDAK menimpa key yang sudah ada** (gotcha v0.10.2.1) — pakai `array_merge` untuk
+  menggabungkan hasil self-check dengan base.
+
+**Backlog (dicatat saat penutupan v0.10.2):**
+- **Kelompok `selfcheck_manual` berisi mayoritas pelanggan x86/MixRadius** (VLAN 9 hidup, CR 202 — PPPoE tidak
+  lewat boss-radius) → **v0.10.4 WAJIB tidak memicu tiket/WA untuk mereka** dan memberi label "PPPoE tidak
+  terpantau (VLAN 9 hidup)".
+- `evaluate` ±16–23 s (target 20 s) karena CR self-check — dapat dioptimasi.
+- Pembersihan >60.000 task GenieACS lama + ~3979 faults sebelum go-live (TERPISAH dari Outage Engine).
+- 113 pelanggan tanpa CRU → perlu binding CPE agar VLAN 9 bisa dipastikan via probe/CR.

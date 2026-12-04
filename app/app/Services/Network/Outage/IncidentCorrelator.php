@@ -140,6 +140,31 @@ class IncidentCorrelator
             }
         }
 
+        // ---- Area (tak diketahui): ≥ mass_min_customers dugaan down BARU
+        // dalam window yang sama tapi TANPA NAS/VLAN/ODP sama → satu insiden
+        // area_unknown per tenant (gangguan massal yang topologinya belum
+        // terpetakan). Anggota diserap; insiden ber-scope_key stabil 'area'
+        // supaya dipakai ulang selama event berlangsung, resolved saat pulih.
+        $remaining = $troubled->reject(fn ($ls) => isset($covered[$ls->subscription_id]));
+        $recentArea = $remaining->filter(
+            fn ($ls) => $ls->down_detected_at !== null && $ls->down_detected_at->greaterThanOrEqualTo($windowFloor)
+        );
+        if ($recentArea->count() >= $setting->mass_min_customers) {
+            $incident = $this->findOrCreateIncident(
+                $tenantId,
+                OutageScopeType::AreaUnknown,
+                'area',
+                'Gangguan area (VLAN/ODP belum terpetakan)',
+                true,
+                ['members' => $recentArea->count(), 'sample' => $recentArea->take(5)->map(fn ($ls) => $ls->customer?->name ?? "Subscription #{$ls->subscription_id}")->values()->all()],
+            );
+            foreach ($recentArea as $ls) {
+                $this->attach($incident, $ls);
+                $covered[$ls->subscription_id] = true;
+            }
+            $opened += $incident->wasRecentlyCreated ? 1 : 0;
+        }
+
         // ---- Customer level: HANYA transisi baru, belum tercakup, belum
         // punya insiden terbuka ----
         foreach ($newlyTroubled as $subId) {

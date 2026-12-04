@@ -7,6 +7,8 @@ use App\Services\Network\GenieAcsClientService;
 use App\Services\Network\OltSidecarClient;
 use App\Services\Network\Outage\IncidentCorrelator;
 use App\Services\Network\Outage\LinkStatusEvaluator;
+use App\Services\Network\Outage\LinkStatusResolver;
+use App\Services\Network\Outage\OutageSelfCheckService;
 use App\Services\Network\Outage\RouterVlan9Probe;
 use Illuminate\Console\Command;
 
@@ -27,7 +29,13 @@ class OutageEvaluate extends Command
         $start = microtime(true);
 
         $probe = app(RouterVlan9Probe::class);
-        $evaluator = new LinkStatusEvaluator($probe, app(OltSidecarClient::class), app(GenieAcsClientService::class));
+        $evaluator = new LinkStatusEvaluator(
+            $probe,
+            app(OltSidecarClient::class),
+            app(GenieAcsClientService::class),
+            app(LinkStatusResolver::class),
+            app(OutageSelfCheckService::class),
+        );
         $correlator = new IncidentCorrelator($probe);
 
         $evaluated = 0;
@@ -39,6 +47,10 @@ class OutageEvaluate extends Command
         $crCalls = 0;
         $routerLogins = 0;
         $arpPings = 0;
+        $scCr = 0;
+        $scExternal = 0;
+        $scIssue = 0;
+        $scManual = 0;
 
         foreach (Tenant::query()->pluck('id') as $tenantId) {
             $res = $evaluator->evaluateTenant($tenantId);
@@ -52,6 +64,11 @@ class OutageEvaluate extends Command
             $crCalls += $res['cr_calls'];
             $routerLogins += $res['router_logins'];
             $arpPings += $res['arp_pings'];
+            $sc = $res['selfcheck'] ?? [];
+            $scCr += $sc['cr'] ?? 0;
+            $scExternal += $sc['external'] ?? 0;
+            $scIssue += $sc['issue'] ?? 0;
+            $scManual += $sc['manual'] ?? 0;
             foreach ($res['by_status'] as $k => $v) {
                 $byStatus[$k] = ($byStatus[$k] ?? 0) + $v;
             }
@@ -62,7 +79,8 @@ class OutageEvaluate extends Command
         $statusStr = collect($byStatus)->map(fn ($v, $k) => "{$k}={$v}")->implode(' ');
         $this->info(
             "outage:evaluate: {$evaluated} subscription, insiden dibuka={$opened} selesai={$resolved}, {$duration}s | ".
-            "probe={$probeCalls}/{$probeIps}ip cr={$crCalls} login_router={$routerLogins} arp-ping={$arpPings} | {$statusStr}"
+            "probe={$probeCalls}/{$probeIps}ip cr={$crCalls} login_router={$routerLogins} arp-ping={$arpPings} | ".
+            "selfcheck: cr={$scCr} external={$scExternal} issue={$scIssue} manual={$scManual} | {$statusStr}"
         );
 
         return self::SUCCESS;

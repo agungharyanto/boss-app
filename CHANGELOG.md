@@ -3,6 +3,45 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.2 — Outage Engine: Sweep VLAN 9 berkala + Self-check PPPoE + Stabilitas Status
+
+Sub-versi kedua cluster v0.10.0 (Outage Engine). Menutup gap ~210 pelanggan "Tidak Terpantau" (PPPoE tidak
+lewat accounting `boss-radius`) dengan pemantauan VLAN 9 berkala tanpa radacct + verifikasi/perbaikan PPPoE
+mandiri. Diuji Agung lewat UI/HP dan disetujui. `selfcheck_mode` tenant 1 = `simulasi` (diatur Agung di
+`/settings/outage` — nol tulis ke modem).
+
+- **`outage:vlan9-sweep` (dijadwalkan tiap menit, self-gate per tenant `vlan9_sweep_minutes` default 5
+  menit)** — penentu Down BERKALA untuk SEMUA pelanggan Active ber-CRU, bukan hanya yang radacct-down.
+  Mem-probe VLAN 9 (sidecar `/net/probe` → connection request GenieACS) lalu router HANYA untuk dugaan down
+  BARU (satu sesi API per NAS). Self-check TIDAK dijalankan di sini (itu tugas `outage:evaluate` tiap menit).
+- **Status `LinkStatus` baru:** `online_vlan9` (VLAN 9 hidup via sweep, radacct diam), `pppoe_check`,
+  `online_external` (hidup di luar boss-radius), `selfcheck_manual` (PPPoE tak terverifikasi — perlu manusia),
+  `down_stale` ("Down lama" — Down terkonfirmasi tanpa sinyal hidup >24 jam; **tidak** buka insiden, **tidak**
+  ikut korelasi massal, muncul di tab Cakupan/Down-lama, kembali normal saat ada sinyal). `pppoe_issue` =
+  terverifikasi putus. `Vlan9State::Unreachable` (PPPoE hidup tapi VLAN 9 tak terjangkau — catatan, bukan
+  insiden).
+- **`OutageSelfCheckService`** — verifikasi CR → tangga recreate WAN CT-COM / tempel ulang kredensial
+  `radcheck`. Guard berlapis: verifikasi segar, radcheck lengkap, auth `boss-radius`, vendor CT-COM, bukan
+  insiden massal, cooldown 6 jam, maks 10/jam, pengecualian. Mode `off`/`simulasi`/`otomatis` — **tanpa reboot
+  otomatis**; self-check hanya MENULIS ke modem/radcheck pada mode `otomatis` (mode `simulasi` mencatat niat
+  tanpa menulis). Tombol manual di UI.
+- **UI:** tab PPPoE berkelompok (akan-diperbaiki / online_external / selfcheck_manual) + tab Cakupan.
+- **Stabilitas (v0.10.2.1):** status berbasis VLAN 9 (`online_vlan9`/`down`/`down_stale`/`suspect`) berasal
+  dari vonis sweep dan DIPERTAHANKAN `evaluate` selama ≤ 2× interval sweep (anti-flapping unmonitored↔online_vlan9
+  tiap menit); **radacct up MENGALAHKAN VLAN 9 down** (resolver cek pppoe_up SEBELUM vlan9==down); histeresis
+  CR 200/202 (CR 200 valid 15 menit, `selfcheck_manual` hanya setelah 3× CR 202 beruntun tanpa 200, 200
+  me-reset hitungan); satu pelanggan di satu grup saja; `area_unknown`. Transisi hanya dicatat bila status
+  benar-benar berubah.
+- **Fix gate sweep (v0.10.2.1):** Carbon 3 `now()->diffInMinutes($lalu)` BERTANDA (negatif untuk masa lalu) →
+  "negatif < 5" selalu true → sweep terjadwal skip SELAMANYA setelah run pertama, `online_vlan9` runtuh.
+  Diganti perbandingan instan `$lastAt->gt(now()->subMinutes($interval))`. Ini akar `online_vlan9` tidak stabil.
+- **Tambal kebocoran task GenieACS:** connection request 202 di jalur Outage dihapus (`deleteTask`) agar
+  antrean GenieACS net-nol; perbaikan kebocoran task 202 serupa di `cpe:sync-device-status`.
+- 3 migrasi (kolom `customer_link_states` self-check/sweep/vlan9_state + `down_stale`/`unreachable` + transisi).
+- Verifikasi live 30 menit: `online_vlan9` stabil di 43 (sebelum fix gate: runtuh 25→0), sweep 27–35s,
+  evaluate 16–23s (keduanya ≪ 120s), login_router ≈ 0–1/sweep, 0 Down dengan radacct up, 0 tulis modem (mode
+  simulasi), 0 WA. `whatsapp_message_logs` tetap 448.
+
 ## v0.10.1 — Outage Engine: Deteksi Gangguan (radacct + VLAN 9 via VPN)
 
 Sub-versi pertama cluster v0.10.0 (Outage Engine). Deteksi status koneksi pelanggan + insiden/korelasi +

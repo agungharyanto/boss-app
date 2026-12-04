@@ -4,11 +4,15 @@ namespace App\Livewire\Network;
 
 use App\Enums\OdpPortStatus;
 use App\Enums\SubscriptionStatus;
+use App\Models\CpeDevice;
 use App\Models\Customer;
 use App\Models\CustomerLinkState;
 use App\Models\Odp;
 use App\Models\OdpPort;
+use App\Models\OutageSelfcheckAction;
+use App\Services\Network\CpeActionService;
 use App\Services\Network\Outage\OdpPortBindingService;
+use App\Services\Network\Outage\OutageSelfCheckService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -81,6 +85,59 @@ class CustomerConnectionCard extends Component
         session()->flash('connection-card', 'Port ODP dilepas.');
     }
 
+    /** CpeDevice ber-GenieACS untuk pelanggan ini (untuk self-check manual). */
+    private function cpeFor(Customer $customer): ?CpeDevice
+    {
+        return $customer->cpeDevices()->whereNotNull('genieacs_device_id')->first();
+    }
+
+    public function manualRepush(OutageSelfCheckService $service): void
+    {
+        $this->manualSelfCheck('repush_credentials', $service);
+    }
+
+    public function manualRecreate(OutageSelfCheckService $service): void
+    {
+        $this->manualSelfCheck('recreate_wan', $service);
+    }
+
+    private function manualSelfCheck(string $step, OutageSelfCheckService $service): void
+    {
+        abort_unless(Auth::user()?->can('outage.manage'), 403);
+
+        $customer = $this->customer();
+        $cpe = $this->cpeFor($customer);
+        $sub = $customer->subscriptions()->where('status', SubscriptionStatus::Active->value)->first();
+        if ($cpe === null || $sub === null) {
+            session()->flash('connection-card', 'Tidak bisa: pelanggan tidak punya perangkat ber-GenieACS atau langganan Aktif.');
+
+            return;
+        }
+
+        $res = $service->manualRepair($step, $customer->tenant_id, $sub, $customer, $cpe, (int) Auth::id());
+        session()->flash('connection-card', $res['message']);
+    }
+
+    public function manualReboot(CpeActionService $service): void
+    {
+        abort_unless(Auth::user()?->can('outage.manage'), 403);
+
+        $customer = $this->customer();
+        $cpe = $this->cpeFor($customer);
+        if ($cpe === null) {
+            session()->flash('connection-card', 'Tidak bisa reboot: pelanggan tidak punya perangkat ber-GenieACS.');
+
+            return;
+        }
+
+        try {
+            $service->reboot($cpe, Auth::user());
+            session()->flash('connection-card', 'Perintah reboot dikirim ke modem.');
+        } catch (\Throwable $e) {
+            session()->flash('connection-card', 'Gagal reboot: '.$e->getMessage());
+        }
+    }
+
     public function render()
     {
         $customer = $this->customer();
@@ -105,12 +162,28 @@ class CustomerConnectionCard extends Component
                 ->get(['id', 'port_number'])
             : collect();
 
+        $selfcheckActions = OutageSelfcheckAction::where('customer_id', $customer->id)
+            ->latest('created_at')
+            ->limit(10)
+            ->get();
+
+        $cpe = $this->cpeFor($customer);
+
+        // Peringatan MixRadius: sesi radacct terakhir di x86 (bukan ro-hotspot).
+        $bossNas = array_map('strval', (array) config('services.outage.boss_radius_nas_ips', ['172.23.195.6']));
+        $isMixRadius = $linkState !== null && $linkState->nas_ip !== null
+            && ! in_array((string) $linkState->nas_ip, $bossNas, true);
+
         return view('livewire.network.customer-connection-card', [
             'linkState' => $linkState,
             'boundPort' => $boundPort,
             'odps' => $odps,
             'availablePorts' => $availablePorts,
             'canManage' => Auth::user()?->can('network_infrastructure.manage') ?? false,
+            'canSelfcheck' => Auth::user()?->can('outage.manage') ?? false,
+            'selfcheckActions' => $selfcheckActions,
+            'cpeForSelfcheck' => $cpe,
+            'isMixRadius' => $isMixRadius,
         ]);
     }
 }

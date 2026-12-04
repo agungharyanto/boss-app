@@ -16,6 +16,12 @@ class OutageSetting extends Model
         'tenant_id',
         'outage_enabled',
         'grace_minutes',
+        'vlan9_sweep_minutes',
+        'cr_timeout_seconds',
+        'selfcheck_mode',
+        'selfcheck_max_per_hour',
+        'selfcheck_cooldown_hours',
+        'selfcheck_verify_after_minutes',
         'mass_min_customers',
         'mass_window_minutes',
         'odp_min_customers',
@@ -29,6 +35,11 @@ class OutageSetting extends Model
         return [
             'outage_enabled' => 'boolean',
             'grace_minutes' => 'integer',
+            'vlan9_sweep_minutes' => 'integer',
+            'cr_timeout_seconds' => 'integer',
+            'selfcheck_max_per_hour' => 'integer',
+            'selfcheck_cooldown_hours' => 'integer',
+            'selfcheck_verify_after_minutes' => 'integer',
             'mass_min_customers' => 'integer',
             'mass_window_minutes' => 'integer',
             'odp_min_customers' => 'integer',
@@ -36,6 +47,16 @@ class OutageSetting extends Model
             'retention_transition_days' => 'integer',
             'retention_incident_days' => 'integer',
         ];
+    }
+
+    /** Mode self-check: off | simulasi | otomatis. */
+    public function selfcheckModeLabel(): string
+    {
+        return match ($this->selfcheck_mode) {
+            'off' => 'Mati',
+            'otomatis' => 'Otomatis',
+            default => 'Simulasi',
+        };
     }
 
     public function tenant(): BelongsTo
@@ -54,6 +75,12 @@ class OutageSetting extends Model
             [
                 'outage_enabled' => true,
                 'grace_minutes' => 4,
+                'vlan9_sweep_minutes' => 5,
+                'cr_timeout_seconds' => 10,
+                'selfcheck_mode' => 'simulasi',
+                'selfcheck_max_per_hour' => 10,
+                'selfcheck_cooldown_hours' => 6,
+                'selfcheck_verify_after_minutes' => 3,
                 'mass_min_customers' => 5,
                 'mass_window_minutes' => 2,
                 'odp_min_customers' => 2,

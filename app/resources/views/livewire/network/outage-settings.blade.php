@@ -49,6 +49,48 @@
             </div>
         </div>
 
+        <div class="border-t border-gray-200 pt-4">
+            <h2 class="text-sm font-semibold mb-1">Sweep VLAN 9 & Self-check PPPoE</h2>
+            <p class="text-xs text-gray-500 mb-3">Sweep VLAN 9 berkala adalah penentu Down untuk semua pelanggan ber-CRU. Self-check memverifikasi modem lalu memperbaiki PPPoE yang terverifikasi putus.</p>
+            <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                    <label class="block text-sm font-medium mb-1">Interval sweep VLAN 9 (menit)</label>
+                    <input type="number" wire:model="vlan9_sweep_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('vlan9_sweep_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Timeout connection request (detik)</label>
+                    <input type="number" wire:model="cr_timeout_seconds" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('cr_timeout_seconds')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Mode self-check</label>
+                    <select wire:model="selfcheck_mode" class="w-full border-gray-300 rounded-md text-sm">
+                        <option value="off">Mati — tidak memverifikasi/memperbaiki</option>
+                        <option value="simulasi">Simulasi — verifikasi + catat "akan …" (nol tulis ke modem)</option>
+                        <option value="otomatis">Otomatis — perbaiki sungguhan (semua guard)</option>
+                    </select>
+                    @error('selfcheck_mode')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                    <p class="text-xs text-amber-700 mt-1">Mulai dari Simulasi. Nyalakan Otomatis hanya setelah meninjau daftar simulasi.</p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks self-check otomatis / jam</label>
+                    <input type="number" wire:model="selfcheck_max_per_hour" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('selfcheck_max_per_hour')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Cooldown per perangkat (jam)</label>
+                    <input type="number" wire:model="selfcheck_cooldown_hours" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('selfcheck_cooldown_hours')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Verifikasi ulang setelah (menit)</label>
+                    <input type="number" wire:model="selfcheck_verify_after_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('selfcheck_verify_after_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+            </div>
+        </div>
+
         <button type="submit" class="px-4 py-2 bg-primary text-white rounded-md text-sm">Simpan</button>
     </form>
 </div>

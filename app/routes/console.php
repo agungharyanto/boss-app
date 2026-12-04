@@ -5,6 +5,7 @@ use App\Console\Commands\GenerateDueInvoices;
 use App\Console\Commands\MarkOverdueInvoices;
 use App\Console\Commands\OutageEvaluate;
 use App\Console\Commands\OutagePrune;
+use App\Console\Commands\OutageVlan9Sweep;
 use App\Console\Commands\PruneCustomerAutoSendDecisions;
 use App\Console\Commands\ReconcileCpeDevices;
 use App\Console\Commands\SyncContainerStats;
@@ -172,4 +173,9 @@ Schedule::command(DispatchWorkOrders::class)->everyMinute();
 // router cadangan (langkah 2.3), hanya saat VLAN 9 diduga down. Perintahnya
 // tetap ada untuk pemakaian manual.
 Schedule::command(OutageEvaluate::class)->everyMinute()->withoutOverlapping()->runInBackground();
+// v0.10.2 — sweep VLAN 9 berkala (penentu Down) semua pelanggan ber-CRU.
+// everyMinute + self-gate per tenant (vlan9_sweep_minutes, default 5) di dalam
+// handle() — pola DispatchWorkOrders. runInBackground supaya loop schedule:run
+// tak terblokir; withoutOverlapping mencegah dua sweep bertumpuk.
+Schedule::command(OutageVlan9Sweep::class)->everyMinute()->withoutOverlapping()->runInBackground();
 Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();

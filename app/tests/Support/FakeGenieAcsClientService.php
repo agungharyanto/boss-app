@@ -23,9 +23,43 @@ class FakeGenieAcsClientService extends GenieAcsClientService
 
     public int $crCalls = 0;
 
+    /** @var array<string, int> device_id => http status untuk sendTask (default 202) */
+    public array $sendTaskHttp = [];
+
+    /** @var array<int, array{device_id: string, payload: array<string, mixed>}> */
+    public array $sentTasks = [];
+
+    /** @var array<int, string> task_id yang dihapus */
+    public array $deletedTasks = [];
+
+    /** @var array<string, array<string, mixed>> device_id => tree (findDeviceById) */
+    public array $devices = [];
+
+    private int $taskSeq = 0;
+
     public function __construct()
     {
         // Sengaja TIDAK memanggil parent (tak butuh baseUrl/config untuk fake).
+    }
+
+    public function findDeviceById(string $id): ?array
+    {
+        return $this->devices[$id] ?? null;
+    }
+
+    public function sendTask(string $deviceId, array $taskPayload, bool $connectionRequest = true): array
+    {
+        $this->taskSeq++;
+        $taskId = 'task-'.$this->taskSeq;
+        $this->sentTasks[] = ['device_id' => $deviceId, 'payload' => $taskPayload];
+        $status = $this->sendTaskHttp[$deviceId] ?? 202;
+
+        return ['task_id' => $taskId, 'connection_request_ok' => $status === 200, 'http_status' => $status];
+    }
+
+    public function deleteTask(string $taskId): void
+    {
+        $this->deletedTasks[] = $taskId;
     }
 
     public function queryDevices(array $mongoQuery, array $projection = []): array

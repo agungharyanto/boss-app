@@ -9,6 +9,7 @@ namespace App\Enums;
 enum OutageScopeType: string
 {
     case Customer = 'customer';
+    case AreaUnknown = 'area_unknown';
     case Vlan = 'vlan';
     case Odp = 'odp';
     case Nas = 'nas';
@@ -17,6 +18,7 @@ enum OutageScopeType: string
     {
         return match ($this) {
             self::Customer => 'Pelanggan',
+            self::AreaUnknown => 'Area (tak diketahui)',
             self::Vlan => 'VLAN',
             self::Odp => 'ODP',
             self::Nas => 'NAS',
@@ -32,6 +34,7 @@ enum OutageScopeType: string
             self::Nas => 4,
             self::Vlan => 3,
             self::Odp => 2,
+            self::AreaUnknown => 2,
             self::Customer => 1,
         };
     }

@@ -114,31 +114,69 @@
         </div>
     @endif
 
-    {{-- Tab: PPPoE Bermasalah --}}
+    {{-- Tab: PPPoE Bermasalah (v0.10.2 — kelompok verifikasi/terverifikasi/external/manual) --}}
     @if ($tab === 'pppoe')
-        <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-            <table class="min-w-full text-sm">
-                <thead class="bg-gray-50 text-left text-xs text-gray-500">
-                    <tr>
-                        <th class="px-3 py-2">Pelanggan</th>
-                        <th class="px-3 py-2">Sejak</th>
-                        <th class="px-3 py-2">Terminate Cause</th>
-                        <th class="px-3 py-2">VLAN 9 Terakhir Dicek</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @forelse ($pppoeIssues as $ls)
-                        <tr class="border-t border-gray-100" wire:key="pi-{{ $ls->id }}">
-                            <td class="px-3 py-2">{{ $ls->customer?->name ?? 'Subscription #'.$ls->subscription_id }}</td>
-                            <td class="px-3 py-2 text-gray-600">{{ $ls->status_since?->translatedFormat('d M H:i') }}</td>
-                            <td class="px-3 py-2">{{ $ls->last_terminate_cause ?? '-' }}</td>
-                            <td class="px-3 py-2 text-gray-600">{{ $ls->vlan9CheckedSummary() }}</td>
-                        </tr>
+        @php
+            $groups = [
+                ['key' => 'check', 'title' => 'Verifikasi PPPoE', 'desc' => 'radacct down, VLAN 9 hidup — menunggu pembacaan modem.'],
+                ['key' => 'issue', 'title' => 'Terverifikasi bermasalah', 'desc' => 'Modem terverifikasi tidak tersambung.'],
+                ['key' => 'external', 'title' => 'Online di luar boss-radius', 'desc' => 'Modem Connected walau radacct down (mis. MixRadius) — tidak perlu aksi.'],
+                ['key' => 'manual', 'title' => 'Perlu tindakan manual', 'desc' => 'Di luar kuasa self-check otomatis.'],
+            ];
+        @endphp
+        <div class="space-y-4">
+            @foreach ($groups as $g)
+                @php $rows = $pppoeGroups[$g['key']] ?? collect(); @endphp
+                <div class="rounded-lg border border-gray-200 bg-white">
+                    <div class="px-3 py-2 border-b border-gray-100">
+                        <span class="text-sm font-semibold">{{ $g['title'] }}</span>
+                        <span class="text-xs text-gray-400 ml-1">({{ $rows->count() }})</span>
+                        <p class="text-xs text-gray-500">{{ $g['desc'] }}</p>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full text-sm">
+                            <thead class="bg-gray-50 text-left text-xs text-gray-500">
+                                <tr>
+                                    <th class="px-3 py-2">Pelanggan</th>
+                                    <th class="px-3 py-2">Sejak</th>
+                                    <th class="px-3 py-2">Diagnosis modem</th>
+                                    <th class="px-3 py-2">VLAN 9 / Sumber</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse ($rows as $ls)
+                                    <tr class="border-t border-gray-100" wire:key="pg-{{ $g['key'] }}-{{ $ls->id }}">
+                                        <td class="px-3 py-2">
+                                            <a href="{{ route('web.customers.show', $ls->customer_id) }}" class="text-primary hover:underline">{{ $ls->customer?->name ?? 'Subscription #'.$ls->subscription_id }}</a>
+                                        </td>
+                                        <td class="px-3 py-2 text-gray-600">{{ $ls->status_since?->translatedFormat('d M H:i') }}</td>
+                                        <td class="px-3 py-2 text-gray-600 text-xs">{{ $ls->pppoeModemSummary() ?? '-' }}</td>
+                                        <td class="px-3 py-2 text-gray-600 text-xs">{{ $ls->vlan9CheckedSummary() }}</td>
+                                    </tr>
+                                @empty
+                                    <tr><td colspan="4" class="px-3 py-4 text-center text-gray-400 text-xs">Tidak ada.</td></tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            @endforeach
+
+            <div class="rounded-lg border border-gray-200 bg-white p-3">
+                <h3 class="text-sm font-semibold mb-2">Riwayat aksi self-check terbaru</h3>
+                <ul class="space-y-1 text-xs">
+                    @forelse ($recentSelfcheck as $a)
+                        <li class="flex flex-wrap items-start gap-2" wire:key="sc-{{ $a->id }}">
+                            <span class="text-gray-400 shrink-0">{{ $a->created_at->translatedFormat('d M H:i') }}</span>
+                            <span class="shrink-0 font-medium">{{ $a->customer?->name ?? 'Cust #'.$a->customer_id }}</span>
+                            <span class="shrink-0">{{ $a->stepLabel() }} · {{ $a->modeLabel() }} · {{ $a->resultLabel() }}</span>
+                            @if ($a->reason)<span class="text-gray-500">— {{ $a->reason }}</span>@endif
+                        </li>
                     @empty
-                        <tr><td colspan="4" class="px-3 py-6 text-center text-gray-500">Tidak ada pelanggan PPPoE bermasalah.</td></tr>
+                        <li class="text-gray-400">Belum ada aksi self-check.</li>
                     @endforelse
-                </tbody>
-            </table>
+                </ul>
+            </div>
         </div>
     @endif
 
@@ -164,6 +202,33 @@
                 <div class="text-2xl font-semibold">{{ $coverage['with_odp_port'] ?? 0 }}</div>
             </div>
         </div>
+        <div class="mt-4 grid gap-4 sm:grid-cols-3">
+            <div class="rounded-lg border border-green-200 bg-green-50 p-4">
+                <div class="text-xs text-green-700">PPPoE + VLAN 9</div>
+                <div class="text-2xl font-semibold text-green-800">{{ $coverage['by_source']['pppoe_vlan9'] ?? 0 }}</div>
+            </div>
+            <div class="rounded-lg border border-teal-200 bg-teal-50 p-4">
+                <div class="text-xs text-teal-700">VLAN 9 saja (hidup, radacct tak terpantau)</div>
+                <div class="text-2xl font-semibold text-teal-800">{{ $coverage['by_source']['vlan9_only'] ?? 0 }}</div>
+            </div>
+            <div class="rounded-lg border border-gray-200 bg-white p-4">
+                <div class="text-xs text-gray-500">Tanpa data (tidak terpantau)</div>
+                <div class="text-2xl font-semibold">{{ $coverage['by_source']['no_data'] ?? 0 }}</div>
+            </div>
+        </div>
+
+        <div class="mt-4 rounded-lg border border-gray-200 bg-white p-4">
+            <h3 class="text-sm font-semibold mb-2">Pelanggan tanpa CRU ({{ $coverage['no_cru_count'] ?? 0 }})</h3>
+            <p class="text-xs text-gray-500 mb-2">Tak punya perangkat ber-GenieACS/ConnectionRequestURL — tak bisa diprobe/CR. Butuh binding CPE dulu.</p>
+            <div class="flex flex-wrap gap-2 text-sm text-gray-700">
+                @forelse ($coverage['no_cru'] ?? [] as $ls)
+                    <a href="{{ route('web.customers.show', $ls->customer_id) }}" class="px-2 py-1 bg-gray-100 rounded hover:bg-gray-200" wire:key="nc-{{ $ls->id }}">{{ $ls->customer?->name ?? 'Subscription #'.$ls->subscription_id }}</a>
+                @empty
+                    <span class="text-gray-500">Semua pelanggan punya CRU.</span>
+                @endforelse
+            </div>
+        </div>
+
         <div class="mt-4 rounded-lg border border-gray-200 bg-white p-4">
             <h3 class="text-sm font-semibold mb-2">Tidak Terpantau ({{ ($coverage['unmonitored'] ?? collect())->count() }})</h3>
             <div class="flex flex-wrap gap-2 text-sm text-gray-700">

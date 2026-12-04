@@ -18,6 +18,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Models\WhatsappGroupRoute;
 use App\Models\WhatsappNotificationGroup;
+use App\Services\Network\Outage\IncidentLocationService;
 use App\Services\Network\Outage\OutageGroupConversationService;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
@@ -66,7 +67,7 @@ class OutageGroupConversationServiceTest extends TestCase
         $gateway = Mockery::mock(WhatsappGatewayService::class);
         $gateway->shouldReceive('buildAndQueueForGroup')->andReturnNull()->byDefault();
 
-        return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter);
+        return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter, new IncidentLocationService);
     }
 
     private function incident(array $attrs = []): OutageIncident
@@ -166,6 +167,22 @@ class OutageGroupConversationServiceTest extends TestCase
         $incident->refresh();
         $this->assertSame(OutageGroupState::NoAnswer, $incident->group_state);
         $this->assertSame('no_technician_work', $incident->cause);
+    }
+
+    public function test_insiden_held_tidak_timeout_jadi_no_answer(): void
+    {
+        $incident = $this->incident([
+            'group_state' => OutageGroupState::Asked->value,
+            'group_asked_at' => now()->subMinutes(30),
+            'group_poll_id' => 'POLL-1',
+            'group_message_id' => 'POLL-1',
+            'held' => true,
+        ]);
+
+        $this->makeService()->tick($this->tenant->id);
+
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::Asked, $incident->group_state); // tetap menunggu jawaban
     }
 
     public function test_t5_pre_eta_kirim_poll_sudah_selesai(): void
@@ -324,6 +341,21 @@ class OutageGroupConversationServiceTest extends TestCase
         $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
 
         $this->makeService()->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_TIDAK], [], ['phone' => '081234567890'], 'POLL-1', null);
+
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::NoAnswer, $incident->group_state);
+        $this->assertSame('no_technician_work', $incident->cause);
+    }
+
+    public function test_poll_vote_via_hash_fallback_diproses(): void
+    {
+        // Gateway tak bisa memetakan hash→nama → Laravel memetakan sendiri
+        // (hash SHA-256 label opsi). Vote "Tidak ada pekerjaan" via hash.
+        $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
+
+        $hash = hash('sha256', OutageGroupConversationService::OPT_TIDAK);
+
+        $this->makeService()->handleGroupAnswer($this->group, null, [], [$hash], ['phone' => '081234567890', 'push_name' => 'Agung'], 'POLL-1', null);
 
         $incident->refresh();
         $this->assertSame(OutageGroupState::NoAnswer, $incident->group_state);

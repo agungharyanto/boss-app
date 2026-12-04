@@ -536,6 +536,13 @@ class IncidentCorrelator
             ->get();
 
         foreach ($openIncidents as $incident) {
+            // v0.10.3 — insiden UJI yang ditahan tidak di-resolve otomatis
+            // (dan affected_count-nya tidak disentuh), supaya Agung sempat
+            // menguji alur jawaban grup dari HP.
+            if ($incident->held) {
+                continue;
+            }
+
             foreach ($incident->customers as $member) {
                 if ($member->recovered_at !== null) {
                     continue;
@@ -578,6 +585,12 @@ class IncidentCorrelator
 
         $incident = OutageIncident::withoutGlobalScopes()->find($incidentId);
         if ($incident === null || $incident->status === OutageStatus::Resolved) {
+            return false;
+        }
+
+        // v0.10.3 — pengaman berlapis: insiden UJI yang ditahan tak pernah
+        // ditutup via jalur ini walau sampai di sini.
+        if ($incident->held) {
             return false;
         }
 

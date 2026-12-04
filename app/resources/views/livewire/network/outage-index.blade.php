@@ -35,6 +35,13 @@
                         @endunless
                     </div>
                     <div class="text-sm text-gray-600">{{ $selectedIncident->scope_type->label() }}: {{ $selectedIncident->scope_label }}</div>
+                    @if ($selectedIncidentLocation)
+                        <div class="text-sm text-gray-700 mt-1">📍 {{ $selectedIncidentLocation['label'] }}
+                            @if ($selectedIncidentLocation['has_map'])
+                                · <a href="{{ route('web.outage.map', ['code' => $selectedIncident->code]) }}" class="text-primary hover:underline">Lihat peta</a>
+                            @endif
+                        </div>
+                    @endif
                     <div class="text-xs text-gray-500 mt-1">Sejak {{ $selectedIncident->opened_at?->translatedFormat('d M Y H:i') }} · {{ $selectedIncident->affected_count }} terdampak</div>
                 </div>
                 <button type="button" wire:click="closeDetail" class="text-sm text-gray-500 hover:underline">Tutup</button>

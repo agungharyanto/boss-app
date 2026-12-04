@@ -73,6 +73,7 @@ class OutageGroupConversationService
         private readonly WhatsappGatewayService $gateway,
         private readonly WhatsappGroupGatewayClient $groupClient,
         private readonly WhatsappGroupRouter $router,
+        private readonly IncidentLocationService $location,
     ) {}
 
     /**
@@ -157,7 +158,7 @@ class OutageGroupConversationService
             return false;
         }
 
-        $question = "Gangguan {$incident->code} ({$incident->scope_label}) — ada yang sedang/akan mengerjakan?";
+        $question = "Gangguan {$incident->code} ({$this->location->label($incident)}) — ada yang sedang/akan mengerjakan?";
         $options = [self::OPT_YA_30, self::OPT_YA_60, self::OPT_YA_120, self::OPT_TIDAK];
 
         $pollId = $this->sendPoll($incident, $group, $question, $options);
@@ -181,6 +182,13 @@ class OutageGroupConversationService
 
     private function maybeTimeout(OutageIncident $incident, WhatsappNotificationGroup $group, OutageSetting $setting): bool
     {
+        // v0.10.3 — insiden UJI yang ditahan tidak di-timeout jadi "tidak ada
+        // jawaban" (yang akan menterminalkan percakapan sebelum Agung sempat
+        // menguji vote/SELESAI dari HP). Tetap Asked sampai dijawab.
+        if ($incident->held) {
+            return false;
+        }
+
         if ($incident->group_asked_at === null) {
             return false;
         }
@@ -292,7 +300,7 @@ class OutageGroupConversationService
 
         $count = 0;
         foreach ($pending as $incident) {
-            $this->sendText($incident, $group, "Gangguan {$incident->code} ({$incident->scope_label}) sudah pulih. Terima kasih. Percakapan ditutup.");
+            $this->sendText($incident, $group, "Gangguan {$incident->code} ({$this->location->label($incident)}) sudah pulih. Terima kasih. Percakapan ditutup.");
             $incident->forceFill(['group_state' => OutageGroupState::Resolved->value])->save();
             $this->logEvent($incident, 'system', 'group_recovered', 'Insiden pulih — pesan pulih dikirim, percakapan ditutup.');
             $count++;
@@ -648,18 +656,31 @@ class OutageGroupConversationService
             ->pluck('name')
             ->all();
 
-        $sampleText = $names !== [] ? implode(', ', $names) : '-';
-        $opened = $incident->opened_at?->timezone(config('app.timezone'))->format('d M H:i') ?? '-';
+        $opened = $incident->opened_at?->timezone(config('app.timezone'))->format('H:i') ?? '-';
 
-        return "⚠️ Gangguan {$incident->code} — {$incident->scope_label}\n"
-            ."Terdampak: {$incident->affected_count} pelanggan\n"
-            ."Sejak: {$opened}\n"
-            ."Contoh: {$sampleText}\n\n"
-            ."Jawab lewat poll di atas, atau ketik:\n"
-            ."• {$incident->code} YA 60  (dikerjakan, ETA 60 menit)\n"
-            ."• {$incident->code} TIDAK\n"
-            ."• {$incident->code} SELESAI\n"
-            ."• {$incident->code} BELUM 30  (perpanjang 30 menit)";
+        $lines = [];
+        $lines[] = "⚠️ {$incident->code} · {$this->location->label($incident)}";
+
+        $sejak = "Terdampak {$incident->affected_count} pelanggan sejak {$opened}";
+        if ($names !== []) {
+            $sejak .= ' ('.implode(', ', $names).')';
+        }
+        $lines[] = $sejak;
+
+        foreach ($this->location->mapLinks($incident) as $link) {
+            $lines[] = "📍 {$link['code']}: {$link['url']}";
+        }
+
+        $lines[] = '🗺 Peta: '.route('web.outage.map', ['code' => $incident->code]).' (butuh login)';
+
+        $lines[] = '';
+        $lines[] = 'Jawab lewat poll di atas, atau ketik:';
+        $lines[] = "• {$incident->code} YA 60  (dikerjakan, ETA 60 menit)";
+        $lines[] = "• {$incident->code} TIDAK";
+        $lines[] = "• {$incident->code} SELESAI";
+        $lines[] = "• {$incident->code} BELUM 30  (perpanjang 30 menit)";
+
+        return implode("\n", $lines);
     }
 
     /**

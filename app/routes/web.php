@@ -49,6 +49,7 @@ use App\Livewire\Network\FiberTopologyMap;
 use App\Livewire\Network\HotspotPackageIndex;
 use App\Livewire\Network\MonitoringIndex;
 use App\Livewire\Network\OutageIndex;
+use App\Livewire\Network\OutageMap;
 use App\Livewire\Network\OutageSettings;
 use App\Livewire\Network\NasIndex;
 use App\Livewire\Network\NetworkProfileGroupIndex;
@@ -409,6 +410,8 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
 
     // v0.10.1 Outage Engine — halaman Gangguan + pengaturan per tenant.
     Route::get('/outage', OutageIndex::class)->name('outage.index');
+    // v0.10.3 — peta gangguan per insiden (titik ODP terdampak, ramah HP).
+    Route::get('/outage/{code}/peta', OutageMap::class)->name('outage.map');
     Route::get('/settings/outage', OutageSettings::class)->name('settings.outage');
 });
 

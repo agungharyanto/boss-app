@@ -59,6 +59,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /sessions/{sessionKey}/send", s.withHMAC(s.handleSend))
 	mux.HandleFunc("GET /sessions/{sessionKey}/groups", s.withHMAC(s.handleListGroups))
 	mux.HandleFunc("POST /sessions/{sessionKey}/send-group", s.withHMAC(s.handleSendGroup))
+	// v0.10.3 — grup teknisi 2 arah. Allowlist JID grup inbound (global, bukan
+	// per-sesi) + kirim poll ke grup.
+	mux.HandleFunc("PUT /groups/inbound-allowlist", s.withHMAC(s.handleSetGroupAllowlist))
+	mux.HandleFunc("POST /sessions/{sessionKey}/send-group-poll", s.withHMAC(s.handleSendGroupPoll))
 	// v0.13.5.1 — kirim media (1 lampiran per request, base64-in-JSON). Batas
 	// body KHUSUS rute ini; HMAC verifikasi sama persis.
 	mux.HandleFunc("POST /sessions/{sessionKey}/send-media", s.withHMACMaxBytes(mediaMaxBodyBytes, s.handleSendMedia))
@@ -264,6 +268,73 @@ func (s *Server) handleSendGroupMedia(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeEnvelope(w, http.StatusOK, true, "Sent", nil)
+}
+
+type groupAllowlistRequest struct {
+	JIDs []string `json:"jids"`
+}
+
+// handleSetGroupAllowlist — v0.10.3. Ganti SELURUH allowlist JID grup inbound.
+// Global (tidak per-sesi): JID grup unik lintas sesi. Laravel memanggil ini saat
+// pengaturan outage berubah + command sinkron berkala.
+func (s *Server) handleSetGroupAllowlist(w http.ResponseWriter, r *http.Request) {
+	var req groupAllowlistRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeEnvelope(w, http.StatusUnprocessableEntity, false, "jids array is required", nil)
+
+		return
+	}
+
+	if err := s.manager.ReplaceGroupAllowlist(r.Context(), req.JIDs); err != nil {
+		slog.Error("failed to set group inbound allowlist", "err", err)
+		writeEnvelope(w, http.StatusInternalServerError, false, err.Error(), nil)
+
+		return
+	}
+
+	writeEnvelope(w, http.StatusOK, true, "OK", map[string]interface{}{"count": len(req.JIDs)})
+}
+
+type sendGroupPollRequest struct {
+	GroupJID        string   `json:"group_jid"`
+	Question        string   `json:"question"`
+	Options         []string `json:"options"`
+	SelectableCount int      `json:"selectable_count"`
+}
+
+// handleSendGroupPoll — v0.10.3. Kirim poll ke grup, kembalikan poll_message_id
+// (level teratas, sibling "data" — pola sama "pairing_code"/"groups"). Minimal 2
+// opsi. selectable_count default 1 (pilih satu).
+func (s *Server) handleSendGroupPoll(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("sessionKey")
+
+	var req sendGroupPollRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.GroupJID == "" || req.Question == "" || len(req.Options) < 2 {
+		writeEnvelope(w, http.StatusUnprocessableEntity, false, "group_jid, question and at least 2 options are required", nil)
+
+		return
+	}
+
+	selectable := req.SelectableCount
+	if selectable <= 0 {
+		selectable = 1
+	}
+
+	pollID, err := s.manager.SendGroupPoll(key, req.GroupJID, req.Question, req.Options, selectable)
+	if err != nil {
+		slog.Error("failed to send group poll", "sessionKey", key, "groupJid", req.GroupJID, "err", err)
+
+		extra := map[string]interface{}{}
+		if session.IsPermanentGroupSendError(err) {
+			extra["permanent"] = true
+		}
+
+		writeEnvelope(w, http.StatusBadGateway, false, err.Error(), extra)
+
+		return
+	}
+
+	writeEnvelope(w, http.StatusOK, true, "Sent", map[string]interface{}{"poll_message_id": pollID})
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, _ *http.Request) {

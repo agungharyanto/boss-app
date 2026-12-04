@@ -19,6 +19,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -125,6 +126,13 @@ type Manager struct {
 	// Upload memegang byte file di memori). Buffered channel, kapasitas
 	// mediaConcurrency. Jalur teks TIDAK lewat sini (tidak buffer file).
 	mediaSem chan struct{}
+
+	// groupAllowlist — v0.10.3. Peta in-memory JID grup yang pesan masuknya
+	// BOLEH diteruskan ke webhook (string JID -> true). Dimuat dari DB
+	// (boss_inbound_group_allowlist) saat boot + tiap kali diganti lewat
+	// PUT /groups/inbound-allowlist. Default kosong = NOL grup diteruskan.
+	// Lihat groups.go.
+	groupAllowlist sync.Map
 }
 
 func NewManager(ctx context.Context, store *sqlstore.Container, db *sql.DB, log waLog.Logger, notifier *webhook.Notifier) (*Manager, error) {
@@ -139,6 +147,13 @@ func NewManager(ctx context.Context, store *sqlstore.Container, db *sql.DB, log 
 	`); err != nil {
 		return nil, fmt.Errorf("failed to ensure boss_session_keys table: %w", err)
 	}
+
+	// v0.10.3 — tabel allowlist grup inbound + penyimpanan opsi poll
+	// (groups.go), lalu muat allowlist ke peta in-memory.
+	if err := m.ensureGroupTables(ctx); err != nil {
+		return nil, err
+	}
+	m.loadGroupAllowlist(ctx)
 
 	// v0.13.6 — retensi volume media masuk (gateway yang bersihkan; Laravel
 	// cuma membaca). Goroutine berhenti saat ctx selesai.
@@ -887,26 +902,67 @@ func resolveSenderPhone(ctx context.Context, sender, senderAlt types.JID, lidSto
 	return sender.User, true
 }
 
-// onIncomingMessage — v0.13.1, listener pesan masuk (padanan case
-// events.Message di eventHandler() contoh resmi whatsmeow, client_test.go —
-// lihat komentar di atas package ini). Filter IsFromMe/IsGroup diterapkan DI
-// SINI, sebelum apa pun diteruskan ke Laravel — gateway ini konteksnya
-// percakapan 1-on-1 customer/teknisi ke nomor bisnis, bukan grup, dan pesan
-// dari device kita sendiri (mis. pesan yang kita kirim lewat WhatsApp app
-// asli, bukan lewat SendMessage()) bukan "pesan masuk" yang relevan.
-//
-// TIDAK ADA state machine/routing/business logic di sini — v0.13.1 murni
-// menangkap+meneruskan payload mentah ke Laravel lewat webhook. Keputusan
-// apa yang dilakukan dengan isi pesan ini (v0.13.2+) sama sekali bukan
-// urusan package ini.
-func (m *Manager) onIncomingMessage(e *entry, evt *events.Message) {
-	if evt.Info.IsFromMe || evt.Info.IsGroup {
-		return
+// shouldProcessIncoming — v0.10.3. Gerbang MURNI (testable tanpa whatsmeow)
+// yang menentukan apakah sebuah pesan masuk diteruskan sama sekali:
+//   - IsFromMe SELALU dibuang (pesan dari device kita sendiri, termasuk poll
+//     yang BOT ini kirim — kalau tidak, vote kita sendiri / echo poll akan
+//     ikut diproses, bikin loop). Dipertahankan dari v0.13.1.
+//   - Pesan GRUP (isGroup) HANYA diteruskan bila JID grupnya ada di allowlist
+//     inbound (groupAllowed). Sebelum v0.10.3 semua grup dibuang total;
+//     sekarang grup gangguan yang terdaftar boleh masuk, grup lain tetap
+//     dibuang (bot bisa diundang ke grup mana pun — allowlist mencegah banjir).
+//   - Pesan 1:1 (bukan grup) diteruskan seperti biasa.
+func shouldProcessIncoming(isFromMe, isGroup, groupAllowed bool) bool {
+	if isFromMe {
+		return false
 	}
 
-	text := evt.Message.GetConversation()
-	if text == "" {
-		text = evt.Message.GetExtendedTextMessage().GetText()
+	if isGroup && !groupAllowed {
+		return false
+	}
+
+	return true
+}
+
+// extractQuoted — v0.10.3. Ambil StanzaID + teks pesan yang di-reply/quote dari
+// ContextInfo (tersedia di ExtendedTextMessage). Dipakai supaya teknisi bisa
+// menjawab alert dengan me-reply pesan alert tanpa mengetik kode insiden: sisi
+// Laravel mencocokkan quoted_message_id ke outage_incidents.group_message_id.
+// String kosong kalau pesan ini bukan reply.
+func extractQuoted(msg *waE2E.Message) (quotedID, quotedText string) {
+	ci := msg.GetExtendedTextMessage().GetContextInfo()
+	if ci == nil {
+		return "", ""
+	}
+
+	quotedID = ci.GetStanzaID()
+
+	if qm := ci.GetQuotedMessage(); qm != nil {
+		quotedText = qm.GetConversation()
+		if quotedText == "" {
+			quotedText = qm.GetExtendedTextMessage().GetText()
+		}
+	}
+
+	return quotedID, quotedText
+}
+
+// onIncomingMessage — v0.13.1 (1:1), diperluas v0.10.3 (grup gangguan 2 arah).
+// Gerbang penerusan di shouldProcessIncoming() (IsFromMe + allowlist grup).
+// Tiga jenis yang diteruskan: (a) jawaban poll (PollUpdateMessage) → handlePollVote;
+// (b) teks (termasuk reply/quote) → webhook ber-retry; (c) media 1:1 (v0.13.6,
+// TIDAK untuk grup — grup gangguan hanya butuh teks/poll). Non-teks/non-media
+// diabaikan.
+//
+// TIDAK ADA state machine/routing/business logic di sini — murni tangkap +
+// teruskan payload mentah ke Laravel lewat webhook. Keputusan apa yang dilakukan
+// (alur percakapan grup) ada di sisi Laravel (OutageGroupConversationService).
+func (m *Manager) onIncomingMessage(e *entry, evt *events.Message) {
+	isGroup := evt.Info.IsGroup
+	groupAllowed := isGroup && m.isGroupAllowed(evt.Info.Chat.String())
+
+	if !shouldProcessIncoming(evt.Info.IsFromMe, isGroup, groupAllowed) {
+		return
 	}
 
 	var lidStore store.LIDStore
@@ -915,31 +971,131 @@ func (m *Manager) onIncomingMessage(e *entry, evt *events.Message) {
 	}
 	senderPhone, isLid := resolveSenderPhone(context.Background(), evt.Info.Sender, evt.Info.SenderAlt, lidStore)
 
-	if text != "" {
-		slog.Info("incoming text message", "sessionKey", e.key, "sender", evt.Info.Sender.User, "messageId", evt.Info.ID, "isLid", isLid)
+	// (a) Jawaban poll — relevan untuk alur grup gangguan. Decrypt bisa butuh
+	// lookup store; spawn goroutine supaya tidak memblokir event loop.
+	if evt.Message.GetPollUpdateMessage() != nil {
+		go m.handlePollVote(e, evt, senderPhone, isLid)
 
-		m.notifier.NotifyIncomingMessage(webhook.IncomingMessagePayload{
-			SessionKey:  e.key,
-			SenderPhone: senderPhone,
-			IsLid:       isLid,
-			ChatJID:     evt.Info.Chat.String(),
-			Text:        text,
-			MessageID:   evt.Info.ID,
-			Timestamp:   evt.Info.Timestamp.Unix(),
-			PushName:    evt.Info.PushName,
+		return
+	}
+
+	text := evt.Message.GetConversation()
+	if text == "" {
+		text = evt.Message.GetExtendedTextMessage().GetText()
+	}
+
+	// (b) Teks (termasuk reply/quote ke pesan alert).
+	if text != "" {
+		quotedID, quotedText := extractQuoted(evt.Message)
+
+		slog.Info("incoming text message", "sessionKey", e.key, "sender", evt.Info.Sender.User, "messageId", evt.Info.ID, "isLid", isLid, "isGroup", isGroup)
+
+		// Retry ringan (3x) — pesan percakapan grup terlalu penting untuk
+		// hilang karena satu kegagalan transien. Goroutine karena retry
+		// memakai backoff sleep (tidak boleh memblokir event loop whatsmeow).
+		go m.notifier.NotifyIncomingMessageRetry(webhook.IncomingMessagePayload{
+			SessionKey:      e.key,
+			SenderPhone:     senderPhone,
+			IsLid:           isLid,
+			IsGroup:         isGroup,
+			ChatJID:         evt.Info.Chat.String(),
+			Text:            text,
+			MessageID:       evt.Info.ID,
+			Timestamp:       evt.Info.Timestamp.Unix(),
+			PushName:        evt.Info.PushName,
+			QuotedMessageID: quotedID,
+			QuotedText:      quotedText,
 		})
 
 		return
 	}
 
-	// v0.13.6 — bukan teks: coba sebagai media (foto/dokumen/audio/video/
-	// stiker). Non-media (lokasi/kontak/dll) diabaikan diam-diam.
-	if media, ok := detectIncomingMedia(evt.Message); ok {
-		// Spawn goroutine: unduh+simpan bisa lama (file besar) — JANGAN
-		// memblokir event loop whatsmeow. Semafor mediaSem membatasi
-		// konkurensi di dalam handler.
-		go m.handleIncomingMedia(e, evt, senderPhone, isLid, media)
+	// (c) Media HANYA untuk 1:1 (v0.13.6). Grup gangguan tidak mengunduh media
+	// (hemat storage; percakapan grup hanya butuh teks/poll). Non-media
+	// (lokasi/kontak/dll) diabaikan diam-diam.
+	if !isGroup {
+		if media, ok := detectIncomingMedia(evt.Message); ok {
+			go m.handleIncomingMedia(e, evt, senderPhone, isLid, media)
+		}
 	}
+}
+
+// handlePollVote — v0.10.3. Decrypt vote (butuh message-secret poll yang
+// otomatis tersimpan whatsmeow saat bot mengirim poll, send.go), petakan hash
+// opsi terpilih → nama opsi (matchPollHashesToNames + boss_outgoing_polls),
+// lalu teruskan ke webhook sebagai type=poll_vote. Hash hex juga dikirim
+// sebagai cadangan kalau nama tidak bisa dipetakan (mis. poll sudah di-prune).
+// Dipanggil dalam goroutine dari onIncomingMessage.
+func (m *Manager) handlePollVote(e *entry, evt *events.Message, senderPhone string, isLid bool) {
+	ctx, cancel := context.WithTimeout(m.ctx, sendTimeout)
+	defer cancel()
+
+	vote, err := e.client.DecryptPollVote(ctx, evt)
+	if err != nil {
+		slog.Warn("poll vote: gagal decrypt", "sessionKey", e.key, "messageId", evt.Info.ID, "err", err)
+
+		return
+	}
+
+	pollMessageID := evt.Message.GetPollUpdateMessage().GetPollCreationMessageKey().GetID()
+
+	voteHashes := vote.GetSelectedOptions()
+	hexHashes := make([]string, 0, len(voteHashes))
+	for _, h := range voteHashes {
+		hexHashes = append(hexHashes, hex.EncodeToString(h))
+	}
+
+	names := matchPollHashesToNames(m.loadPollOptions(pollMessageID), voteHashes)
+
+	slog.Info("poll vote diterima", "sessionKey", e.key, "pollMessageId", pollMessageID, "selectedNames", len(names), "selectedHashes", len(hexHashes), "isGroup", evt.Info.IsGroup)
+
+	m.notifier.NotifyIncomingMessageRetry(webhook.IncomingMessagePayload{
+		Type:                 webhook.MessageTypePollVote,
+		SessionKey:           e.key,
+		SenderPhone:          senderPhone,
+		IsLid:                isLid,
+		IsGroup:              evt.Info.IsGroup,
+		ChatJID:              evt.Info.Chat.String(),
+		MessageID:            evt.Info.ID,
+		Timestamp:            evt.Info.Timestamp.Unix(),
+		PushName:             evt.Info.PushName,
+		PollMessageID:        pollMessageID,
+		SelectedOptions:      names,
+		SelectedOptionHashes: hexHashes,
+	})
+}
+
+// SendGroupPoll — v0.10.3. Kirim poll ke grup (pertanyaan + opsi), kembalikan
+// message_id poll. Simpan daftar opsi (storePollOptions) supaya vote nanti bisa
+// dipetakan balik ke nama. Guard genuinely-grup sama persis SendGroupMessage.
+func (m *Manager) SendGroupPoll(key, groupJIDString, question string, options []string, selectableCount int) (string, error) {
+	e, err := m.resolveSendableEntry(key)
+	if err != nil {
+		return "", err
+	}
+
+	jid, err := parseGroupJID(groupJIDString)
+	if err != nil {
+		return "", err
+	}
+
+	pollMsg := e.client.BuildPollCreation(question, options, selectableCount)
+
+	ctx, cancel := context.WithTimeout(m.ctx, sendTimeout)
+	defer cancel()
+
+	resp, err := e.client.SendMessage(ctx, jid, pollMsg)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("send poll timeout after %s", sendTimeout)
+		}
+
+		return "", err
+	}
+
+	m.storePollOptions(resp.ID, options)
+
+	return resp.ID, nil
 }
 
 // handleIncomingMedia — v0.13.6. Validasi cap+mime (pass pertama; Laravel

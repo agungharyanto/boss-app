@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\OutageGroupState;
 use App\Enums\OutageScopeType;
 use App\Enums\OutageStatus;
 use App\Models\Concerns\BelongsToTenant;
@@ -22,13 +23,24 @@ class OutageIncident extends Model
         'scope_type',
         'scope_key',
         'scope_label',
+        'location_odp_ids',
         'status',
         'verified',
+        'held',
         'affected_count',
         'opened_at',
         'resolved_at',
         'cause',
         'eta_at',
+        'group_state',
+        'group_asked_at',
+        'group_message_id',
+        'group_poll_id',
+        'group_answered_by',
+        'group_votes',
+        'customer_notified_at',
+        'reminder_sent_at',
+        'group_messages_sent',
     ];
 
     protected function casts(): array
@@ -37,10 +49,19 @@ class OutageIncident extends Model
             'scope_type' => OutageScopeType::class,
             'status' => OutageStatus::class,
             'verified' => 'boolean',
+            'held' => 'boolean',
+            'location_odp_ids' => 'array',
             'affected_count' => 'integer',
             'opened_at' => 'datetime',
             'resolved_at' => 'datetime',
             'eta_at' => 'datetime',
+            'group_state' => OutageGroupState::class,
+            'group_asked_at' => 'datetime',
+            'group_answered_by' => 'array',
+            'group_votes' => 'array',
+            'customer_notified_at' => 'datetime',
+            'reminder_sent_at' => 'datetime',
+            'group_messages_sent' => 'integer',
         ];
     }
 

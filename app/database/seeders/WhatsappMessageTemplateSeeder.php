@@ -80,6 +80,11 @@ class WhatsappMessageTemplateSeeder extends Seeder
             // v0.13.4.2.3 — pemicu OMCI/ZTP GAGAL saat aktivasi, ke GRUP/admin
             // (bukan pelanggan). Tanpa data sensitif berlebih.
             WhatsappEventType::OnuProvisioningFailed->value => '⚠️ Provisioning OLT/ONU GAGAL (perlu cek NOC).'.PHP_EOL.'WO #{work_order_id} — {customer_name} (CID {cid})'.PHP_EOL.'ONU SN: {onu_sn}'.PHP_EOL.'OLT: {olt_name}'.PHP_EOL.'Tahap: {stage}'.PHP_EOL.'Alasan: {reason}'.PHP_EOL.'Status aktivasi: {status_link}',
+            // v0.10.3 — pembungkus yang bisa diedit admin. Teks per tahap
+            // (alert/konfirmasi/pengingat/pulih) disusun OutageGroupConversationService
+            // lalu diisi ke {outage_message}. Admin boleh menambah header/footer
+            // tetap di sekitar {outage_message} lewat UI Template WA.
+            WhatsappEventType::OutageGroupAlert->value => '{outage_message}',
         ];
 
         Tenant::all()->each(function (Tenant $tenant) use ($defaults) {

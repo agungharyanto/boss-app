@@ -50,6 +50,8 @@ class OltDeviceIndex extends Component
 
     public string $name = '';
 
+    public string $regionName = '';
+
     public ?int $nasId = null;
 
     public string $ipAddress = '';
@@ -222,6 +224,7 @@ class OltDeviceIndex extends Component
 
         $this->editingOltDeviceId = $oltDevice->id;
         $this->name = $oltDevice->name;
+        $this->regionName = (string) $oltDevice->region_name;
         $this->nasId = $oltDevice->nas_id;
         $this->ipAddress = $oltDevice->ip_address;
         $oltDevice->loadMissing('oltModel');
@@ -416,6 +419,7 @@ class OltDeviceIndex extends Component
 
         $rules = [
             'name' => ['required', 'string', 'max:255'],
+            'regionName' => ['nullable', 'string', 'max:255'],
             'nasId' => ['required', 'exists:nas,id'],
             'ipAddress' => ['required', 'ip'],
             'oltModelId' => ['required', 'exists:olt_models,id'],
@@ -474,6 +478,7 @@ class OltDeviceIndex extends Component
         // clobbered by fields the current form state doesn't even show.
         $data = [
             'name' => $this->name,
+            'region_name' => trim($this->regionName) !== '' ? trim($this->regionName) : null,
             'nas_id' => $this->nasId,
             'ip_address' => $this->ipAddress,
             'olt_model_id' => $this->oltModelId,
@@ -559,6 +564,7 @@ class OltDeviceIndex extends Component
     {
         $this->editingOltDeviceId = null;
         $this->name = '';
+        $this->regionName = '';
         $this->nasId = null;
         $this->ipAddress = '';
         $this->oltManufacturerId = null;

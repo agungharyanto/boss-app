@@ -2,6 +2,9 @@
 
 namespace Tests\Feature\Outage;
 
+use App\Enums\OutageScopeType;
+use App\Enums\OutageStatus;
+use App\Models\OutageIncident;
 use App\Models\Tenant;
 use App\Models\User;
 use Database\Seeders\RolesAndPermissionsSeeder;
@@ -39,6 +42,34 @@ class OutageAccessTest extends TestCase
         // billing lolos admin.panel (punya permission lain) tapi tak punya outage.view.
         $this->actingAs($this->userWithRole('billing'))
             ->get('/outage')
+            ->assertForbidden();
+    }
+
+    public function test_outage_map_page_ok_for_outage_view(): void
+    {
+        $user = $this->userWithRole('customer_service');
+        $incident = OutageIncident::withoutGlobalScopes()->create([
+            'tenant_id' => $user->tenant_id,
+            'code' => 'G0001',
+            'scope_type' => OutageScopeType::AreaUnknown->value,
+            'scope_key' => 'test-area',
+            'scope_label' => 'Gangguan area',
+            'status' => OutageStatus::Open->value,
+            'verified' => true,
+            'affected_count' => 1,
+            'opened_at' => now(),
+        ]);
+
+        $this->actingAs($user)
+            ->get("/outage/{$incident->code}/peta")
+            ->assertOk();
+    }
+
+    public function test_outage_map_page_forbidden_without_outage_view(): void
+    {
+        // billing lolos admin.panel tapi tak punya outage.view → 403 sebelum query.
+        $this->actingAs($this->userWithRole('billing'))
+            ->get('/outage/G0001/peta')
             ->assertForbidden();
     }
 

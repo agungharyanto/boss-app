@@ -91,6 +91,51 @@
             </div>
         </div>
 
+        <div class="rounded-md border border-gray-200 p-3">
+            <h2 class="text-sm font-semibold mb-2">Alert Grup Teknisi (Gangguan Massal 2 Arah)</h2>
+            <label class="flex items-center gap-2 mb-3">
+                <input type="checkbox" wire:model="group_alert_enabled" class="rounded border-gray-300">
+                <span class="text-sm font-medium">Aktifkan alert gangguan ke grup teknisi</span>
+            </label>
+
+            <div class="mb-3">
+                <label class="block text-sm font-medium mb-1">Grup tujuan alert gangguan</label>
+                <select wire:model="outage_group_id" class="w-full border-gray-300 rounded-md text-sm">
+                    <option value="">— Tidak ada (alert tidak dikirim) —</option>
+                    @foreach ($this->availableGroups() as $g)
+                        <option value="{{ $g->id }}">{{ $g->label }} (…{{ substr($g->jid, -8) }} · {{ $g->session_key }})</option>
+                    @endforeach
+                </select>
+                @error('outage_group_id')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                <p class="text-xs text-amber-700 mt-1">Alert gangguan TIDAK pernah dikirim ke grup default/Support — wajib pilih grup eksplisit di sini. Kosong = tidak kirim. Grup ini juga jadi satu-satunya grup yang pesan masuknya diproses (allowlist disinkronkan ke gateway saat disimpan).</p>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                    <label class="block text-sm font-medium mb-1">Timeout jawaban (menit)</label>
+                    <input type="number" wire:model="group_answer_timeout_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('group_answer_timeout_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                    <p class="text-xs text-gray-500 mt-1">Tanpa jawaban selama ini = dianggap TIDAK ada pekerjaan.</p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Pengingat sebelum ETA (menit)</label>
+                    <input type="number" wire:model="group_pre_eta_reminder_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('group_pre_eta_reminder_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks pesan grup / insiden</label>
+                    <input type="number" wire:model="group_max_messages_per_incident" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('group_max_messages_per_incident')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks pesan grup / jam (tenant)</label>
+                    <input type="number" wire:model="group_max_messages_per_hour" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('group_max_messages_per_hour')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+            </div>
+            <p class="text-xs text-gray-500 mt-2">Menyalakan saklar men-set baseline ke waktu simpan — hanya insiden yang dibuka setelahnya yang di-alert (insiden lama tidak).</p>
+        </div>
+
         <button type="submit" class="px-4 py-2 bg-primary text-white rounded-md text-sm">Simpan</button>
     </form>
 </div>

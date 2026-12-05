@@ -4,6 +4,7 @@ use App\Console\Commands\DispatchWorkOrders;
 use App\Console\Commands\GenerateDueInvoices;
 use App\Console\Commands\MarkOverdueInvoices;
 use App\Console\Commands\OutageEvaluate;
+use App\Console\Commands\OutageGroupConversation;
 use App\Console\Commands\OutagePrune;
 use App\Console\Commands\OutageVlan9Sweep;
 use App\Console\Commands\PruneCustomerAutoSendDecisions;
@@ -178,4 +179,9 @@ Schedule::command(OutageEvaluate::class)->everyMinute()->withoutOverlapping()->r
 // handle() — pola DispatchWorkOrders. runInBackground supaya loop schedule:run
 // tak terblokir; withoutOverlapping mencegah dua sweep bertumpuk.
 Schedule::command(OutageVlan9Sweep::class)->everyMinute()->withoutOverlapping()->runInBackground();
+// v0.10.3 — percakapan grup teknisi 2 arah (alert/timeout/pengingat ETA/pesan
+// pulih). everyMinute + withoutOverlapping; idempoten (keputusan waktu dari
+// kolom state insiden). runInBackground supaya loop schedule:run tak terblokir
+// panggilan HTTP gateway (kirim poll sinkron).
+Schedule::command(OutageGroupConversation::class)->everyMinute()->withoutOverlapping()->runInBackground();
 Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();

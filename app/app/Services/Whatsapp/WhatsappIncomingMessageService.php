@@ -8,7 +8,9 @@ use App\Models\Customer;
 use App\Models\Reseller;
 use App\Models\Tenant;
 use App\Models\WhatsappIncomingMessage;
+use App\Models\WhatsappNotificationGroup;
 use App\Models\WhatsappSession;
+use App\Services\Network\Outage\OutageGroupConversationService;
 use App\Support\WhatsappHmac;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -72,15 +74,18 @@ class WhatsappIncomingMessageService
         $mediaType = $payload['media_type'] ?? null;
         $hasMedia = is_string($mediaType) && $mediaType !== '';
 
-        // Teks WAJIB non-kosong KECUALI ini pesan media (text boleh '' — caption
-        // ada di media_caption).
+        // v0.10.3 — jawaban poll (type=poll_vote) tidak membawa teks maupun
+        // media; text boleh kosong untuk tipe ini.
+        $isPollVote = ($payload['type'] ?? null) === 'poll_vote';
+
+        // Teks WAJIB non-kosong KECUALI ini pesan media ATAU poll vote.
         if (! is_string($sessionKey) || $sessionKey === ''
             || ! is_string($senderPhone) || $senderPhone === ''
             || ! is_string($chatJid) || $chatJid === ''
             || ! is_string($messageId) || $messageId === ''
             || ! is_string($text)
             || ! is_int($timestamp)
-            || (! $hasMedia && $text === '')) {
+            || (! $hasMedia && ! $isPollVote && $text === '')) {
             Log::warning('WhatsappIncomingMessageService: webhook payload missing required fields.');
 
             return false;
@@ -131,6 +136,17 @@ class WhatsappIncomingMessageService
             $this->backfillResolvedLid($message);
         }
 
+        // v0.10.3 — pesan GRUP (chat_jid @g.us) atau jawaban poll: KELUAR
+        // SEBELUM routeToConversationOrFallback (yang membalas JAPRI ke
+        // pengirim). Dirutekan ke handler grup gangguan; grup yang bukan grup
+        // gangguan terdaftar diabaikan. HANYA baris genuinely baru (idempoten).
+        $isGroupInbound = str_ends_with($chatJid, '@g.us') || $isPollVote;
+        if ($message->wasRecentlyCreated && $isGroupInbound) {
+            $this->handleGroupInbound($message, $payload, $isPollVote);
+
+            return true;
+        }
+
         // v0.13.3 — routing state machine. HANYA untuk baris yang GENUINELY
         // baru (sama alasan backfill LID di atas — pesan duplikat/retry
         // webhook sudah pernah di-routing sekali, tidak perlu diulang).
@@ -151,6 +167,44 @@ class WhatsappIncomingMessageService
         }
 
         return true;
+    }
+
+    /**
+     * v0.10.3 — rutekan pesan/vote dari GRUP ke handler percakapan gangguan.
+     * Hanya grup yang GENUINELY grup gangguan terdaftar (resolveStrict cocok
+     * jid-nya) yang diproses; grup lain diabaikan diam-diam. TIDAK pernah
+     * membalas japri. Router/service di-resolve lewat app() (modul Outage
+     * opsional — menghindari kopling konstruktor ke service ini).
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function handleGroupInbound(WhatsappIncomingMessage $message, array $payload, bool $isPollVote): void
+    {
+        $group = WhatsappNotificationGroup::query()->where('jid', $message->chat_jid)->first();
+        if ($group === null) {
+            return;
+        }
+
+        $router = app(WhatsappGroupRouter::class);
+        $outageGroup = $router->resolveStrict($group->tenant_id, WhatsappEventType::OutageGroupAlert->value);
+        if ($outageGroup === null || $outageGroup->jid !== $message->chat_jid) {
+            return; // grup ini bukan grup gangguan yang dirutekan
+        }
+
+        $pollOptionNames = $isPollVote ? array_values(array_filter((array) ($payload['selected_options'] ?? []), 'is_string')) : [];
+        $pollOptionHashes = $isPollVote ? array_values(array_filter((array) ($payload['selected_option_hashes'] ?? []), 'is_string')) : [];
+        $pollMessageId = $payload['poll_message_id'] ?? null;
+        $quotedMessageId = $payload['quoted_message_id'] ?? null;
+
+        app(OutageGroupConversationService::class)->handleGroupAnswer(
+            $outageGroup,
+            $isPollVote ? null : $message->text,
+            $pollOptionNames,
+            $pollOptionHashes,
+            ['phone' => $message->sender_phone, 'is_lid' => (bool) $message->is_lid, 'push_name' => $message->push_name],
+            is_string($pollMessageId) && $pollMessageId !== '' ? $pollMessageId : null,
+            is_string($quotedMessageId) && $quotedMessageId !== '' ? $quotedMessageId : null,
+        );
     }
 
     /**

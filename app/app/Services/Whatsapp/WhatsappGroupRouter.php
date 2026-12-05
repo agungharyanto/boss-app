@@ -43,6 +43,29 @@ class WhatsappGroupRouter
     }
 
     /**
+     * v0.10.3 — resolve TANPA fallback ke grup default. Dipakai kategori
+     * `outage_group_alert`: alert gangguan WAJIB punya route eksplisit ke grup
+     * gangguan; TIDAK boleh jatuh ke grup Support default (keputusan Agung —
+     * mencegah alert gangguan membanjiri grup CS/Support). Null bila tidak ada
+     * route aktif → pemanggil SKIP (tidak kirim).
+     */
+    public function resolveStrict(int $tenantId, string $category): ?WhatsappNotificationGroup
+    {
+        $route = WhatsappGroupRoute::query()
+            ->where('tenant_id', $tenantId)
+            ->where('category', $category)
+            ->first();
+
+        if ($route === null || $route->group_id === null) {
+            return null;
+        }
+
+        $group = $route->group;
+
+        return ($group !== null && $group->is_active) ? $group : null;
+    }
+
+    /**
      * Grup default aktif sesi 'direct' untuk tenant ini. Null kalau belum ada
      * (belum di-setup) atau default-nya dinonaktifkan.
      */

@@ -7,6 +7,7 @@ use App\Enums\OutageScopeType;
 use App\Enums\OutageStatus;
 use App\Enums\Vlan9State;
 use App\Models\CustomerLinkState;
+use App\Models\Nas;
 use App\Models\Odp;
 use App\Models\OdpPort;
 use App\Models\OutageIncident;
@@ -14,6 +15,8 @@ use App\Models\OutageIncidentCounter;
 use App\Models\OutageIncidentCustomer;
 use App\Models\OutageIncidentEvent;
 use App\Models\OutageSetting;
+use App\Models\VpnWireguardNasBlock;
+use App\Services\Network\LibreNmsService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -52,6 +55,11 @@ class IncidentCorrelator
 
         $setting = OutageSetting::forTenant($tenantId);
 
+        // v0.10.3 LANGKAH 4 — tinjau ulang insiden NAS terbuka dengan aturan
+        // baru; yang tidak lagi memenuhi ditutup (bukan dihapus). Ini juga yang
+        // menutup G0080/G0081 (artefak radacct basi x86/MixRadius).
+        $resolved += $this->reviewOpenNasIncidents($tenantId, $setting);
+
         /** @var Collection<int, CustomerLinkState> $troubled */
         $troubled = CustomerLinkState::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
@@ -64,6 +72,11 @@ class IncidentCorrelator
         $covered = [];
 
         // ---- NAS level: group by nas_ip (gateway tunnel) ----
+        // v0.10.3 LANGKAH 4 — insiden NAS HANYA bila perangkat NAS down di
+        // LibreNMS ATAU rasio anggota VLAN 9 DOWN terkonfirmasi sweep ≥ NAS_RATIO.
+        // Radacct basi saja (banyak Suspect pppoe_down tanpa VLAN 9 down
+        // terkonfirmasi — khas NAS x86 auth MixRadius) TIDAK lagi membuka
+        // insiden NAS. Lihat nasIncidentQualifies().
         $monitoredByNas = $this->monitoredCountByNas($tenantId);
         foreach ($this->groupBy($troubled, fn ($ls) => $ls->nas_ip) as $nasIp => $group) {
             if ($nasIp === null || $nasIp === '') {
@@ -71,9 +84,8 @@ class IncidentCorrelator
             }
             $monitored = $monitoredByNas[$nasIp] ?? count($group);
             if (count($group) >= $setting->mass_min_customers
-                && $monitored > 0
-                && (count($group) / $monitored) >= self::NAS_RATIO) {
-                $incident = $this->findOrCreateIncident($tenantId, OutageScopeType::Nas, (string) $nasIp, "NAS gateway {$nasIp}", true);
+                && $this->nasIncidentQualifies($group, (string) $nasIp, $monitored)) {
+                $incident = $this->findOrCreateIncident($tenantId, OutageScopeType::Nas, (string) $nasIp, "NAS gateway {$nasIp}", true, $this->vlan9Evidence($group));
                 foreach ($group as $ls) {
                     $this->attach($incident, $ls);
                     $covered[$ls->subscription_id] = true;
@@ -271,6 +283,138 @@ class IncidentCorrelator
         ];
     }
 
+    /**
+     * v0.10.3 LANGKAH 4 — apakah grup NAS ini layak jadi insiden NAS.
+     * TRUE bila: (a) perangkat NAS down di LibreNMS (best-effort), ATAU
+     * (b) rasio anggota VLAN 9 DOWN terkonfirmasi sweep (vlan9_state=Down)
+     * terhadap seluruh sesi terpantau NAS itu ≥ NAS_RATIO. Suspect
+     * pppoe_down tanpa VLAN 9 down terkonfirmasi (radacct basi) TIDAK dihitung.
+     *
+     * @param  array<int, CustomerLinkState>  $group
+     */
+    private function nasIncidentQualifies(array $group, string $nasIp, int $monitored): bool
+    {
+        if ($this->nasDeviceDownInLibreNms($nasIp)) {
+            return true;
+        }
+
+        if ($monitored <= 0) {
+            return false;
+        }
+
+        $vlan9Down = 0;
+        foreach ($group as $ls) {
+            if ($ls->vlan9_state === Vlan9State::Down) {
+                $vlan9Down++;
+            }
+        }
+
+        return ($vlan9Down / $monitored) >= self::NAS_RATIO;
+    }
+
+    /**
+     * v0.10.3 — cek status perangkat NAS di LibreNMS, BEST-EFFORT. Memetakan
+     * nas_ip (gateway tunnel, mis. 172.23.195.2) → VpnWireguardNasBlock →
+     * Nas.mikrotik_ip → device LibreNMS (cocokkan hostname/sysName). Semua
+     * kegagalan/ketidakcocokan → false (jatuh ke rasio VLAN 9) dan TIDAK PERNAH
+     * memecah evaluate (dibungkus try/catch; listDevices() di-cache 45s jadi
+     * paling banyak 1 HTTP call per cache window). Butuh NAS ter-onboard di
+     * LibreNMS dengan hostname = mikrotik_ip; kalau tidak, OR-path ini silent.
+     */
+    private function nasDeviceDownInLibreNms(string $nasIp): bool
+    {
+        try {
+            $block = VpnWireguardNasBlock::query()->where('router_ip', $nasIp)->first();
+            if ($block === null) {
+                return false;
+            }
+
+            $nas = Nas::withoutGlobalScopes()->find($block->nas_id);
+            if ($nas === null || $nas->mikrotik_ip === null) {
+                return false;
+            }
+
+            $target = $nas->mikrotik_ip;
+            foreach (app(LibreNmsService::class)->listDevices() as $d) {
+                if (($d['hostname'] ?? null) === $target || ($d['sys_name'] ?? null) === $target) {
+                    return ($d['status'] ?? true) === false;
+                }
+            }
+
+            return false;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * v0.10.3 LANGKAH 4 — tutup (bukan hapus) insiden NAS terbuka yang tidak
+     * lagi memenuhi aturan NAS baru. Idempoten: sekali ditutup tidak lagi
+     * `open` jadi tidak diproses ulang. Tidak akan menutup insiden yang BARU
+     * dibuka siklus ini (ia memenuhi aturan saat dibuka, aturan yang sama
+     * dipakai di sini). Mengembalikan jumlah yang ditutup.
+     */
+    private function reviewOpenNasIncidents(int $tenantId, OutageSetting $setting): int
+    {
+        $nasIncidents = OutageIncident::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('scope_type', OutageScopeType::Nas->value)
+            ->where('status', OutageStatus::Open->value)
+            ->get();
+
+        if ($nasIncidents->isEmpty()) {
+            return 0;
+        }
+
+        $monitoredByNas = $this->monitoredCountByNas($tenantId);
+        $closed = 0;
+
+        foreach ($nasIncidents as $incident) {
+            $nasIp = (string) $incident->scope_key;
+
+            $members = CustomerLinkState::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->where('nas_ip', $nasIp)
+                ->whereIn('status', [LinkStatus::Down->value, LinkStatus::Suspect->value])
+                ->get()
+                ->all();
+
+            $monitored = $monitoredByNas[$nasIp] ?? count($members);
+
+            if (! $this->nasIncidentQualifies($members, $nasIp, $monitored)) {
+                $this->closeAsInvalidNasRule($incident);
+                $closed++;
+            }
+        }
+
+        return $closed;
+    }
+
+    private function closeAsInvalidNasRule(OutageIncident $incident): void
+    {
+        OutageIncidentCustomer::where('incident_id', $incident->id)
+            ->whereNull('recovered_at')
+            ->update(['recovered_at' => now()]);
+
+        CustomerLinkState::withoutGlobalScopes()
+            ->where('current_incident_id', $incident->id)
+            ->update(['current_incident_id' => null]);
+
+        $incident->update([
+            'status' => OutageStatus::Resolved->value,
+            'resolved_at' => now(),
+            'affected_count' => 0,
+        ]);
+
+        OutageIncidentEvent::create([
+            'incident_id' => $incident->id,
+            'occurred_at' => now(),
+            'actor_type' => 'system',
+            'kind' => 'closed_nas_rule',
+            'body' => "Insiden {$incident->code} ditutup: tidak memenuhi aturan NAS baru (butuh perangkat NAS down di LibreNMS atau mayoritas VLAN 9 down terkonfirmasi sweep).",
+        ]);
+    }
+
     private function findOrCreateIncident(int $tenantId, OutageScopeType $type, string $key, string $label, bool $verified, ?array $meta = null): OutageIncident
     {
         $existing = OutageIncident::withoutGlobalScopes()
@@ -392,6 +536,13 @@ class IncidentCorrelator
             ->get();
 
         foreach ($openIncidents as $incident) {
+            // v0.10.3 — insiden UJI yang ditahan tidak di-resolve otomatis
+            // (dan affected_count-nya tidak disentuh), supaya Agung sempat
+            // menguji alur jawaban grup dari HP.
+            if ($incident->held) {
+                continue;
+            }
+
             foreach ($incident->customers as $member) {
                 if ($member->recovered_at !== null) {
                     continue;
@@ -434,6 +585,12 @@ class IncidentCorrelator
 
         $incident = OutageIncident::withoutGlobalScopes()->find($incidentId);
         if ($incident === null || $incident->status === OutageStatus::Resolved) {
+            return false;
+        }
+
+        // v0.10.3 — pengaman berlapis: insiden UJI yang ditahan tak pernah
+        // ditutup via jalur ini walau sampai di sini.
+        if ($incident->held) {
             return false;
         }
 

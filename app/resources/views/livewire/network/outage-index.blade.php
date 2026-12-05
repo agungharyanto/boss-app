@@ -35,10 +35,37 @@
                         @endunless
                     </div>
                     <div class="text-sm text-gray-600">{{ $selectedIncident->scope_type->label() }}: {{ $selectedIncident->scope_label }}</div>
+                    @if ($selectedIncidentLocation)
+                        <div class="text-sm text-gray-700 mt-1">📍 {{ $selectedIncidentLocation['label'] }}
+                            @if ($selectedIncidentLocation['has_map'])
+                                · <a href="{{ route('web.outage.map', ['code' => $selectedIncident->code]) }}" class="text-primary hover:underline">Lihat peta</a>
+                            @endif
+                        </div>
+                    @endif
                     <div class="text-xs text-gray-500 mt-1">Sejak {{ $selectedIncident->opened_at?->translatedFormat('d M Y H:i') }} · {{ $selectedIncident->affected_count }} terdampak</div>
                 </div>
                 <button type="button" wire:click="closeDetail" class="text-sm text-gray-500 hover:underline">Tutup</button>
             </div>
+
+            @if ($selectedIncident->group_state && $selectedIncident->group_state->value !== 'none')
+                <div class="mt-3 rounded-md bg-indigo-50 border border-indigo-100 px-3 py-2 text-sm">
+                    <span class="font-medium">Percakapan grup:</span>
+                    <span>{{ $selectedIncident->group_state->label() }}</span>
+                    @if ($selectedIncident->eta_at)
+                        · <span>ETA {{ $selectedIncident->eta_at->translatedFormat('d M H:i') }}</span>
+                    @endif
+                    @if ($selectedIncident->cause)
+                        · <span class="text-gray-600">{{ $selectedIncident->cause }}</span>
+                    @endif
+                    @php
+                        $answeredBy = $selectedIncident->group_answered_by;
+                    @endphp
+                    @if (is_array($answeredBy) && ($answeredBy['technician_name'] ?? $answeredBy['push_name'] ?? $answeredBy['phone_last4'] ?? null))
+                        · <span>Penjawab: {{ $answeredBy['technician_name'] ?? $answeredBy['push_name'] ?? ('…'.$answeredBy['phone_last4']) }}</span>
+                    @endif
+                    · <span class="text-xs text-gray-500">{{ $selectedIncident->group_messages_sent }} pesan terkirim</span>
+                </div>
+            @endif
 
             <div class="mt-4 grid gap-4 md:grid-cols-2">
                 <div>

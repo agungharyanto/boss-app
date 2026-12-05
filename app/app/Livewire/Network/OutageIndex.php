@@ -9,6 +9,7 @@ use App\Models\CustomerLinkState;
 use App\Models\OdpPort;
 use App\Models\OutageIncident;
 use App\Models\OutageSelfcheckAction;
+use App\Services\Network\Outage\IncidentLocationService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
 use Livewire\Component;
@@ -79,6 +80,7 @@ class OutageIndex extends Component
             'recentSelfcheck' => collect(),
             'coverage' => [],
             'selectedIncident' => null,
+            'selectedIncidentLocation' => null,
         ];
 
         if ($this->tab === 'active' || $this->selectedIncidentId !== null) {
@@ -169,6 +171,14 @@ class OutageIndex extends Component
                 'events' => fn ($q) => $q->orderBy('occurred_at'),
                 'events.actor',
             ])->find($this->selectedIncidentId);
+
+            if ($data['selectedIncident'] !== null) {
+                $loc = app(IncidentLocationService::class);
+                $data['selectedIncidentLocation'] = [
+                    'label' => $loc->label($data['selectedIncident']),
+                    'has_map' => $loc->mapPoints($data['selectedIncident']) !== [],
+                ];
+            }
         }
 
         return view('livewire.network.outage-index', $data)->layout('layouts.app');

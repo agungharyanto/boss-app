@@ -39,6 +39,7 @@ class OltDevice extends Model
         'tenant_id',
         'reseller_id',
         'name',
+        'region_name',
         'nas_id',
         'ip_address',
         'olt_model_id',

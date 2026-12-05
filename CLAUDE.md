@@ -10898,3 +10898,53 @@ self-check hanya MENULIS pada mode `otomatis`).
 - `evaluate` ±16–23 s (target 20 s) karena CR self-check — dapat dioptimasi.
 - Pembersihan >60.000 task GenieACS lama + ~3979 faults sebelum go-live (TERPISAH dari Outage Engine).
 - 113 pelanggan tanpa CRU → perlu binding CPE agar VLAN 9 bisa dipastikan via probe/CR.
+
+## Outage Engine — WA Grup Teknisi 2-Arah + Lokasi Insiden + Allowlist Grup (v0.10.3)
+
+Sub-versi ketiga cluster Outage. Insiden MASSAL (scope vlan/odp/nas/area_unknown) memicu percakapan 2-arah
+di grup WhatsApp teknisi; lokasi insiden diturunkan otomatis; gateway Go menerima pesan/vote grup. Merged
+`develop`→`main`, tag `v0.10.3` (2026-12-05). Diuji Agung lewat HP (grup "TEST Gangguan": YA 30 → pengingat
+T-5 → SELESAI) & disetujui.
+
+**Gotcha / aturan permanen (pakai ulang untuk fitur grup/percakapan WA berikutnya):**
+- **Pesan GRUP dicabangkan SEBELUM `routeToConversationOrFallback`** di `WhatsappIncomingMessageService`
+  (`handleGroupInbound`, gated `wasRecentlyCreated` = idempoten per `message_id`) — jalur grup TIDAK PERNAH
+  membalas japri ke pengirim. Gateway Go hanya meneruskan pesan dari grup yang ADA DI ALLOWLIST (disinkron
+  dari `/settings/outage`); grup lain diabaikan diam-diam.
+- **Deploy gateway = `docker compose up -d --build whatsapp-gateway`** (`entrypoint.sh` `COPY` saat build —
+  recreate saja tak cukup). `RestoreAll()` menyambung sesi otomatis (reconnect, **bukan** logout) — putus
+  beberapa detik; pesan masuk saat jendela rebuild bisa HILANG meski ada retry webhook → lakukan di jam
+  sepi. Gateway unchanged di v0.10.3 → tidak di-rebuild saat tutup sub-versi.
+- **Route grup WAJIB eksplisit** (`WhatsappGroupRouter::resolveStrict`) — TIDAK fallback ke grup Support
+  default; insiden tanpa route tidak di-alert (`skipped_no_route`). Otorisasi penjawab = anggota grup
+  terdaftar.
+- **WA poll — vote terbaru per PEMILIH menang.** Perubahan pilihan oleh pemilih yang sama membalas
+  "Jawaban diubah oleh {nama}", bukan "Diterima" kedua. Ganti arah membatalkan efek lama (YA→TIDAK batalkan
+  `eta_at`). Pilihan sama diulang → tanpa balasan. Vote kosong (deselect) → diabaikan + dicatat. Kunci
+  pemilih di `group_votes` JSON = hash (nomor tidak disimpan mentah). **Idempotensi webhook sudah di level
+  `message_id` (`wasRecentlyCreated`)** — dua vote terpisah = dua `message_id` = dua event sah (bukan bug);
+  "balasan dobel" dari satu vote-change adalah dua AKSI HP berbeda, bukan duplikasi (kasus nyata G0104:
+  05:54:02 YA 30 → 05:54:31 TIDAK, 29 detik).
+- **Hostname OLT (mis. `c300.kaliwungu.bajastu.id`) TIDAK BOLEH tampil di WA.** `IncidentLocationService`:
+  wilayah = `olt_devices.region_name` (diisi admin di `/olt-devices`) → nama OLT yang BUKAN hostname
+  (`looksLikeHostname` = tanpa spasi + pola domain bertitik) → cadangan alamat pelanggan. Bila hanya
+  hostname tersedia, bagian wilayah DIHILANGKAN (jatuh ke scope_label/alamat), tidak pernah menampilkan
+  hostname. Isi "Nama Wilayah" per OLT agar label ramah.
+- **Insiden uji WAJIB `held`** (`outage_incidents.held`) agar `IncidentCorrelator` tidak auto-resolve
+  insiden kosong sebelum vote/T-5/SELESAI sempat diuji dari HP; `maybeTimeout` juga melewati insiden held.
+  `outage:test-group-alert` membuat insiden held + 1-3 ODP contoh; `--resolve` menutup (pesan pulih),
+  `--cleanup` menghapus. Insiden/percakapan NYATA (bukan `held`/scope_label `TEST%`) jangan dihapus.
+- **`customer_notified_at`** = penanda v0.10.4: `customerNotificationHook` masih no-op di v0.10.3; saat
+  v0.10.4 memberi tahu pelanggan, ia WAJIB mengisi kolom ini → `conversationClosed()` mengunci keputusan
+  (perubahan vote setelahnya tidak lagi membalik arah).
+
+**Backlog (dicatat saat penutupan v0.10.3):**
+- Pesan TEKS masuk saat gateway mati tidak terpulihkan (webhook fire-and-forget tanpa retry di sisi masuk;
+  hanya media punya jalur reconcile).
+- Pengirim LID yang tak ter-resolve → `voterKey` memakai `lid:` (hash LID mentah), dan japri LID gagal
+  resolve ke teknisi — gap diketahui (bukan fatal).
+- **Pemetaan pelanggan↔port ODP masih 0** → lokasi insiden NYATA (scope ODP via pelanggan) bergantung ini;
+  sekarang sebagian besar jatuh ke alamat/scope_label.
+- GPS pelanggan 0; alamat teks bebas tanpa kolom desa (heuristik `areaFromAddress`).
+- Nama grup asli di WhatsApp ("Gangguan Jaringan" bila belum diganti) — label internal BOSS hanya penamaan,
+  JID yang menentukan tujuan.

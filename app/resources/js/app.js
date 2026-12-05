@@ -166,6 +166,58 @@ window.fiberLocationMap = function ({ points }) {
 // replaces every waypoint of that cable server-side. Langkah 9 also adds
 // an Esri World Imagery satellite base layer (free, no API key) via
 // Leaflet's standard layer control.
+// v0.10.3 — peta gangguan (read-only): titik ODP terdampak dengan popup
+// nama/kode + tombol "Navigasi" (link Google Maps). Warna dari status insiden.
+window.outageMap = function ({ points }) {
+    const pts = points || [];
+
+    return {
+        map: null,
+
+        init() {
+            const first = pts[0];
+            this.map = registerLeafletMap(
+                L.map(this.$refs.map, { scrollWheelZoom: false }).setView(
+                    first ? [first.latitude, first.longitude] : [-6.9, 109.65],
+                    first ? 14 : 10,
+                ),
+            );
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; OpenStreetMap',
+                maxZoom: 19,
+            }).addTo(this.map);
+
+            const bounds = [];
+            pts.forEach((p) => {
+                const safe = (p.label || '').replace(/[<>&"]/g, '');
+                L.circleMarker([p.latitude, p.longitude], {
+                    radius: 8,
+                    color: '#1f2937',
+                    weight: 1,
+                    fillColor: p.color || '#dc2626',
+                    fillOpacity: 0.85,
+                })
+                    .addTo(this.map)
+                    .bindPopup(
+                        `<strong>${safe}</strong><br><a href="${p.maps}" target="_blank" rel="noopener">Navigasi &rarr;</a>`,
+                    );
+                bounds.push([p.latitude, p.longitude]);
+            });
+
+            if (bounds.length > 1) {
+                this.map.fitBounds(bounds, { padding: [30, 30], maxZoom: 16 });
+            }
+
+            setTimeout(() => this.map.invalidateSize(), 200);
+        },
+
+        destroy() {
+            unregisterLeafletMap(this.map);
+        },
+    };
+};
+
 window.fiberTopologyMap = function ({ markers, customers, lines, canManage, defaultLayers }) {
     const NODE_COLORS = {
         otb: '#2563eb',

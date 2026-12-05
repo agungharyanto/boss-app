@@ -185,6 +185,19 @@ enum WhatsappEventType: string
      */
     case OnuProvisioningFailed = 'onu_provisioning_failed';
 
+    /**
+     * v0.10.3 — alert insiden gangguan MASSAL (vlan/odp/nas/area_unknown) ke
+     * GRUP teknisi, beserta seluruh percakapan 2 arah (poll "ada pekerjaan?",
+     * pengingat T-5 ETA, peringatan "masih N down", pesan pulih). Dirutekan
+     * lewat WhatsappGroupRouter::resolveStrict (WAJIB route eksplisit — TIDAK
+     * fallback ke grup Support default). TIDAK melewati CustomerAutoSendGate
+     * (buildAndQueueForGroup). Template `outage_group_alert` sebagai pembungkus
+     * yang bisa diedit admin ({outage_message}); teks per tahap disusun
+     * OutageGroupConversationService. Satu-satunya event type grup baru yang
+     * diizinkan di sub-versi ini (notifikasi pelanggan = v0.10.4).
+     */
+    case OutageGroupAlert = 'outage_group_alert';
+
     public function label(): string
     {
         return match ($this) {
@@ -204,6 +217,7 @@ enum WhatsappEventType: string
             self::WorkOrderCompleted => 'Work Order Selesai (Grup + Foto)',
             self::InvoiceIssued => 'Tagihan Terbit (PDF ke Pelanggan)',
             self::OnuProvisioningFailed => 'Provisioning OLT/ONU Gagal (Grup/Admin)',
+            self::OutageGroupAlert => 'Gangguan Massal (Grup Teknisi)',
         };
     }
 }

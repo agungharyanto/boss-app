@@ -2,7 +2,12 @@
 
 namespace App\Livewire\Network;
 
+use App\Enums\WhatsappEventType;
 use App\Models\OutageSetting;
+use App\Models\WhatsappGroupRoute;
+use App\Models\WhatsappNotificationGroup;
+use App\Services\Whatsapp\WhatsappGroupGatewayClient;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -39,6 +44,20 @@ class OutageSettings extends Component
 
     public int $retention_incident_days = 180;
 
+    // v0.10.3 — alert grup gangguan 2 arah.
+    public bool $group_alert_enabled = false;
+
+    public int $group_answer_timeout_minutes = 10;
+
+    public int $group_pre_eta_reminder_minutes = 5;
+
+    public int $group_max_messages_per_incident = 8;
+
+    public int $group_max_messages_per_hour = 20;
+
+    /** Group id grup gangguan (whatsapp_notification_groups); null = belum dipilih. */
+    public ?int $outage_group_id = null;
+
     public function mount(): void
     {
         abort_unless(Auth::user()?->can('outage.manage'), 403);
@@ -58,11 +77,37 @@ class OutageSettings extends Component
         $this->odp_ratio = $s->odp_ratio;
         $this->retention_transition_days = $s->retention_transition_days;
         $this->retention_incident_days = $s->retention_incident_days;
+
+        $this->group_alert_enabled = $s->group_alert_enabled;
+        $this->group_answer_timeout_minutes = $s->group_answer_timeout_minutes;
+        $this->group_pre_eta_reminder_minutes = $s->group_pre_eta_reminder_minutes;
+        $this->group_max_messages_per_incident = $s->group_max_messages_per_incident;
+        $this->group_max_messages_per_hour = $s->group_max_messages_per_hour;
+
+        $route = WhatsappGroupRoute::query()
+            ->where('tenant_id', Auth::user()->tenant_id)
+            ->where('category', WhatsappEventType::OutageGroupAlert->value)
+            ->first();
+        $this->outage_group_id = $route?->group_id;
     }
 
-    public function save(): void
+    /**
+     * @return Collection<int, WhatsappNotificationGroup>
+     */
+    public function availableGroups()
+    {
+        return WhatsappNotificationGroup::query()
+            ->where('tenant_id', Auth::user()->tenant_id)
+            ->where('is_active', true)
+            ->orderBy('label')
+            ->get();
+    }
+
+    public function save(WhatsappGroupGatewayClient $gatewayClient): void
     {
         abort_unless(Auth::user()?->can('outage.manage'), 403);
+
+        $tenantId = Auth::user()->tenant_id;
 
         $data = $this->validate([
             'outage_enabled' => 'boolean',
@@ -77,11 +122,63 @@ class OutageSettings extends Component
             'mass_window_minutes' => 'integer|min:1|max:60',
             'odp_min_customers' => 'integer|min:1|max:1000',
             'odp_ratio' => 'integer|min:1|max:100',
+            'group_alert_enabled' => 'boolean',
+            'group_answer_timeout_minutes' => 'integer|min:1|max:120',
+            'group_pre_eta_reminder_minutes' => 'integer|min:1|max:120',
+            'group_max_messages_per_incident' => 'integer|min:1|max:100',
+            'group_max_messages_per_hour' => 'integer|min:1|max:500',
+            'outage_group_id' => 'nullable|integer',
             'retention_transition_days' => 'integer|min:1|max:3650',
             'retention_incident_days' => 'integer|min:1|max:3650',
         ]);
 
-        OutageSetting::forTenant(Auth::user()->tenant_id)->update($data);
+        $setting = OutageSetting::forTenant($tenantId);
+
+        // Baseline: set now() saat saklar OFF -> ON supaya hanya insiden yang
+        // dibuka setelah ini yang di-alert (insiden lama = baseline).
+        $turningOn = $this->group_alert_enabled && ! $setting->group_alert_enabled;
+
+        // Validasi grup tujuan milik tenant + aktif (defense in depth).
+        $group = null;
+        if ($this->outage_group_id !== null) {
+            $group = WhatsappNotificationGroup::query()
+                ->where('tenant_id', $tenantId)
+                ->where('id', $this->outage_group_id)
+                ->first();
+            if ($group === null) {
+                $this->addError('outage_group_id', 'Grup tidak ditemukan untuk tenant ini.');
+
+                return;
+            }
+        }
+
+        // Pisahkan kolom outage_settings dari outage_group_id (bukan kolomnya).
+        unset($data['outage_group_id']);
+        if ($turningOn) {
+            $data['group_alert_baseline_at'] = now();
+        }
+        $setting->update($data);
+
+        // Route kategori outage_group_alert → grup terpilih (atau hapus route).
+        if ($this->outage_group_id === null) {
+            WhatsappGroupRoute::query()
+                ->where('tenant_id', $tenantId)
+                ->where('category', WhatsappEventType::OutageGroupAlert->value)
+                ->delete();
+        } else {
+            WhatsappGroupRoute::query()->updateOrCreate(
+                ['tenant_id' => $tenantId, 'category' => WhatsappEventType::OutageGroupAlert->value],
+                ['group_id' => $this->outage_group_id],
+            );
+        }
+
+        // Sinkronkan allowlist inbound ke gateway: HANYA grup gangguan (bila
+        // dipilih + aktif + saklar ON). Kosong = gateway membuang semua pesan grup.
+        $jids = [];
+        if ($this->group_alert_enabled && $group !== null && $group->is_active) {
+            $jids[] = $group->jid;
+        }
+        $gatewayClient->syncInboundAllowlist($jids);
 
         session()->flash('outage-settings-saved', 'Pengaturan Outage Engine disimpan.');
     }

@@ -16,6 +16,7 @@ package webhook
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -23,6 +24,11 @@ import (
 
 	"whatsapp-gateway/internal/hmacsig"
 )
+
+// MessageTypePollVote — nilai field "type" pada IncomingMessagePayload untuk
+// jawaban poll (v0.10.3). Pesan teks/media biasa mengosongkan "type"
+// (omitempty) — Laravel memperlakukan kosong sebagai pesan biasa.
+const MessageTypePollVote = "poll_vote"
 
 type Notifier struct {
 	laravelBaseURL string
@@ -125,6 +131,22 @@ type IncomingMessagePayload struct {
 	Timestamp int64  `json:"timestamp"`
 	PushName  string `json:"push_name"`
 
+	// v0.10.3 — grup teknisi 2 arah.
+	// Type: "poll_vote" untuk jawaban poll; kosong untuk teks/media biasa.
+	// IsGroup: true kalau ChatJID adalah grup (@g.us) — gateway sudah
+	// memastikan JID grup ada di allowlist inbound sebelum meneruskan.
+	// QuotedMessageID/QuotedText: dari ContextInfo kalau pesan ini me-reply
+	// pesan lain (mis. teknisi reply ke pesan alert tanpa mengetik kode).
+	// PollMessageID + SelectedOptions (nama opsi) + SelectedOptionHashes (hex,
+	// cadangan): hanya terisi untuk Type=poll_vote.
+	Type                 string   `json:"type,omitempty"`
+	IsGroup              bool     `json:"is_group"`
+	QuotedMessageID      string   `json:"quoted_message_id,omitempty"`
+	QuotedText           string   `json:"quoted_text,omitempty"`
+	PollMessageID        string   `json:"poll_message_id,omitempty"`
+	SelectedOptions      []string `json:"selected_options,omitempty"`
+	SelectedOptionHashes []string `json:"selected_option_hashes,omitempty"`
+
 	// v0.13.6 — field media (omitempty; kosong untuk pesan teks biasa). File
 	// sudah DIUNDUH+disimpan gateway ke volume bersama; MediaPath relatif
 	// terhadap WA_INCOMING_MEDIA_DIR. Caption dibawa terpisah dari Text (Text
@@ -147,12 +169,14 @@ type IncomingMessagePayload struct {
 // bisa di-reconcile ulang seperti GET /sessions) — risiko yang sudah
 // dilaporkan & diterima saat decision-gate, dicatat di sini sebagai jejak,
 // bukan diselesaikan di sub-versi ini.
-func (n *Notifier) NotifyIncomingMessage(payload IncomingMessagePayload) {
+// postIncomingMessage — satu upaya POST. Mengembalikan (statusCode, error):
+// error non-nil untuk kegagalan transport ATAU status non-2xx, supaya pemanggil
+// (NotifyIncomingMessageRetry) bisa memutuskan retry. Isi base64/media TIDAK
+// pernah di-log di sini.
+func (n *Notifier) postIncomingMessage(payload IncomingMessagePayload) (int, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		slog.Error("webhook: failed to marshal incoming-message payload", "err", err, "payload", payload)
-
-		return
+		return 0, fmt.Errorf("marshal: %w", err)
 	}
 
 	timestamp := time.Now().Unix()
@@ -160,9 +184,7 @@ func (n *Notifier) NotifyIncomingMessage(payload IncomingMessagePayload) {
 
 	req, err := http.NewRequest(http.MethodPost, n.laravelBaseURL+"/api/v1/whatsapp/webhook/incoming-message", bytes.NewReader(body))
 	if err != nil {
-		slog.Error("webhook: failed to build incoming-message request", "err", err)
-
-		return
+		return 0, fmt.Errorf("build request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -171,13 +193,45 @@ func (n *Notifier) NotifyIncomingMessage(payload IncomingMessagePayload) {
 
 	resp, err := n.client.Do(req)
 	if err != nil {
-		slog.Error("webhook: failed to POST incoming-message to Laravel", "err", err, "sessionKey", payload.SessionKey, "messageId", payload.MessageID)
-
-		return
+		return 0, fmt.Errorf("do: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		slog.Warn("webhook: incoming-message rejected by Laravel", "status", resp.StatusCode, "sessionKey", payload.SessionKey, "messageId", payload.MessageID)
+		return resp.StatusCode, fmt.Errorf("non-2xx status %d", resp.StatusCode)
 	}
+
+	return resp.StatusCode, nil
+}
+
+// NotifyIncomingMessage — satu upaya, fire-and-forget (dipakai jalur MEDIA
+// v0.13.6, yang punya mekanisme pemulihan sendiri lewat command reconcile).
+func (n *Notifier) NotifyIncomingMessage(payload IncomingMessagePayload) {
+	if _, err := n.postIncomingMessage(payload); err != nil {
+		slog.Warn("webhook: incoming-message gagal (tanpa retry)", "err", err, "sessionKey", payload.SessionKey, "messageId", payload.MessageID)
+	}
+}
+
+// NotifyIncomingMessageRetry — v0.10.3: retry ringan 3x dengan backoff singkat,
+// untuk pesan TEKS & POLL VOTE (jalur percakapan grup gangguan terlalu penting
+// untuk hilang karena satu kegagalan transien — webhook tetap fire-and-forget,
+// tanpa mekanisme reconcile seperti media). Dipanggil dari goroutine oleh
+// pemanggil (backoff sleep tidak boleh memblokir event loop whatsmeow).
+func (n *Notifier) NotifyIncomingMessageRetry(payload IncomingMessagePayload) {
+	backoffs := []time.Duration{0, 500 * time.Millisecond, 1500 * time.Millisecond}
+
+	for attempt, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+
+		status, err := n.postIncomingMessage(payload)
+		if err == nil {
+			return
+		}
+
+		slog.Warn("webhook: incoming-message retry", "attempt", attempt+1, "status", status, "err", err, "sessionKey", payload.SessionKey, "messageId", payload.MessageID)
+	}
+
+	slog.Error("webhook: incoming-message gagal setelah 3x retry — pesan hilang", "sessionKey", payload.SessionKey, "messageId", payload.MessageID)
 }

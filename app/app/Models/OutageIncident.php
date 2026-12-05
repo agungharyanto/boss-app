@@ -37,6 +37,8 @@ class OutageIncident extends Model
         'group_message_id',
         'group_poll_id',
         'group_answered_by',
+        'group_votes',
+        'customer_notified_at',
         'reminder_sent_at',
         'group_messages_sent',
     ];
@@ -56,6 +58,8 @@ class OutageIncident extends Model
             'group_state' => OutageGroupState::class,
             'group_asked_at' => 'datetime',
             'group_answered_by' => 'array',
+            'group_votes' => 'array',
+            'customer_notified_at' => 'datetime',
             'reminder_sent_at' => 'datetime',
             'group_messages_sent' => 'integer',
         ];

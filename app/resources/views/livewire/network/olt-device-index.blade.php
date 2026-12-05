@@ -32,6 +32,13 @@
                     @error('name') <p class="text-xs text-red-600 mt-1">{{ $message }}</p> @enderror
                 </div>
 
+                <div>
+                    <label class="block text-sm font-medium mb-1">{{ __('Nama Wilayah') }}</label>
+                    <input type="text" wire:model="regionName" placeholder="mis. Kaliwungu" class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm">
+                    <p class="text-xs text-gray-500 mt-1">{{ __('Nama ramah untuk pesan gangguan (opsional). Kosongkan bila tidak ingin menampilkan wilayah.') }}</p>
+                    @error('regionName') <p class="text-xs text-red-600 mt-1">{{ $message }}</p> @enderror
+                </div>
+
                 @if ($this->isAdmin())
                     <div>
                         <label class="block text-sm font-medium mb-1">{{ __('Reseller') }}</label>

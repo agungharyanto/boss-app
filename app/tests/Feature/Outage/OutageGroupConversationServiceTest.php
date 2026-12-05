@@ -70,6 +70,28 @@ class OutageGroupConversationServiceTest extends TestCase
         return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter, new IncidentLocationService);
     }
 
+    /**
+     * Service dengan gateway yang MENANGKAP teks pesan grup ke $sent, supaya
+     * isi balasan ("Diterima" vs "Jawaban diubah") bisa diperiksa.
+     *
+     * @param  list<string>  $sent
+     */
+    private function makeServiceCapturing(array &$sent): OutageGroupConversationService
+    {
+        $client = Mockery::mock(WhatsappGroupGatewayClient::class);
+        $client->shouldReceive('sendPoll')->andReturn('POLL-1')->byDefault();
+
+        $gateway = Mockery::mock(WhatsappGatewayService::class);
+        $gateway->shouldReceive('buildAndQueueForGroup')
+            ->andReturnUsing(function ($event, $tenantId, $jid, $vars, $sessionKey = 'direct') use (&$sent) {
+                $sent[] = $vars['outage_message'] ?? '';
+
+                return null;
+            });
+
+        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService);
+    }
+
     private function incident(array $attrs = []): OutageIncident
     {
         return OutageIncident::withoutGlobalScopes()->create(array_merge([
@@ -382,5 +404,103 @@ class OutageGroupConversationServiceTest extends TestCase
         $incident->refresh();
         $this->assertSame(OutageGroupState::DoneReported, $incident->group_state);
         $this->assertNotNull($incident->reminder_sent_at);
+    }
+
+    // ---- v0.10.3 ganti pilihan ----
+
+    private array $voter = ['phone' => '081234567890', 'is_lid' => false, 'push_name' => 'Agung Haryanto'];
+
+    public function test_ya_lalu_tidak_konfirmasi_lalu_jawaban_diubah_dan_eta_dibatalkan(): void
+    {
+        $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
+
+        $sent = [];
+        $service = $this->makeServiceCapturing($sent);
+
+        // Vote pertama: YA ~30 menit → konfirmasi "Diterima", ETA terset.
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_YA_30], [], $this->voter, 'POLL-1', null);
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::Working, $incident->group_state);
+        $this->assertNotNull($incident->eta_at);
+        $this->assertSame('technician_work', $incident->cause);
+
+        // Vote kedua (ganti) oleh pemilih yang SAMA: TIDAK → "Jawaban diubah",
+        // eta_at dibatalkan, cause no_technician_work.
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_TIDAK], [], $this->voter, 'POLL-1', null);
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::NoAnswer, $incident->group_state);
+        $this->assertNull($incident->eta_at);
+        $this->assertSame('no_technician_work', $incident->cause);
+
+        $this->assertCount(2, $sent);
+        $this->assertStringContainsString('Diterima', $sent[0]);
+        $this->assertStringContainsString('Jawaban diubah oleh Agung Haryanto', $sent[1]);
+        $this->assertStringNotContainsString('Diterima', $sent[1]);
+    }
+
+    public function test_tidak_lalu_ya_set_eta_baru(): void
+    {
+        $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
+
+        $sent = [];
+        $service = $this->makeServiceCapturing($sent);
+
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_TIDAK], [], $this->voter, 'POLL-1', null);
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::NoAnswer, $incident->group_state);
+
+        // TIDAK → YA 60 (pemilih sama) diterima walau state NoAnswer, set ETA baru.
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_YA_60], [], $this->voter, 'POLL-1', null);
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::Working, $incident->group_state);
+        $this->assertSame('technician_work', $incident->cause);
+        $this->assertEqualsWithDelta(60, now()->diffInMinutes($incident->eta_at, false), 1);
+
+        $this->assertCount(2, $sent);
+        $this->assertStringContainsString('Jawaban diubah oleh Agung Haryanto', $sent[1]);
+    }
+
+    public function test_vote_sama_diulang_tanpa_balasan(): void
+    {
+        $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
+
+        $sent = [];
+        $service = $this->makeServiceCapturing($sent);
+
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_YA_60], [], $this->voter, 'POLL-1', null);
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_YA_60], [], $this->voter, 'POLL-1', null);
+
+        // Hanya SATU balasan (vote kedua identik → diabaikan).
+        $this->assertCount(1, $sent);
+        $this->assertTrue(OutageIncidentEvent::where('incident_id', $incident->id)->where('kind', 'group_answer_repeat')->exists());
+    }
+
+    public function test_vote_kosong_diabaikan_dan_dicatat(): void
+    {
+        $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
+
+        $sent = [];
+        $service = $this->makeServiceCapturing($sent);
+
+        // Vote dikosongkan: teks null, tanpa opsi & hash, tapi mereferensikan poll.
+        $service->handleGroupAnswer($this->group, null, [], [], $this->voter, 'POLL-1', null);
+
+        $incident->refresh();
+        $this->assertSame(OutageGroupState::Asked, $incident->group_state); // tidak berubah
+        $this->assertCount(0, $sent); // tanpa balasan
+        $this->assertTrue(OutageIncidentEvent::where('incident_id', $incident->id)->where('kind', 'group_answer_empty')->exists());
+    }
+
+    public function test_satu_vote_tidak_pernah_menghasilkan_dua_jawaban(): void
+    {
+        $incident = $this->incident(['group_state' => OutageGroupState::Asked->value, 'group_poll_id' => 'POLL-1', 'group_asked_at' => now()]);
+
+        $sent = [];
+        $service = $this->makeServiceCapturing($sent);
+
+        $service->handleGroupAnswer($this->group, null, [OutageGroupConversationService::OPT_YA_30], [], $this->voter, 'POLL-1', null);
+
+        $this->assertCount(1, $sent);
+        $this->assertSame(1, OutageIncidentEvent::where('incident_id', $incident->id)->where('kind', 'group_answer_ya')->count());
     }
 }

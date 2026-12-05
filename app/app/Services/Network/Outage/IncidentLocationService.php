@@ -7,6 +7,7 @@ use App\Enums\OutageStatus;
 use App\Models\Customer;
 use App\Models\FiberNode;
 use App\Models\Odp;
+use App\Models\OltDevice;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentCustomer;
 use Illuminate\Support\Collection;
@@ -156,21 +157,28 @@ class IncidentLocationService
 
     // ---- wilayah / jalur -------------------------------------------------
 
-    /** Wilayah = nama OLT (rantai), atau label ODC/OTB teratas bila tak ada OLT. */
+    /**
+     * Wilayah = Nama Wilayah OLT (region_name) → nama OLT yang BUKAN hostname →
+     * label ODC/OTB teratas bila rantai tak sampai OLT. Hostname OLT (mis.
+     * c300.kaliwungu.bajastu.id) tidak pernah dipakai sebagai wilayah.
+     */
     public function regionForOdp(Odp $odp): ?string
     {
-        $olt = $this->oltNameClimb($odp);
+        $olt = $this->oltDeviceClimb($odp);
         if ($olt !== null) {
-            return $olt;
+            // OLT ditemukan tapi hanya punya hostname (region_name kosong &
+            // name=hostname) → kembalikan null supaya bagian wilayah
+            // dihilangkan / diisi cadangan (alamat), BUKAN jatuh ke label node.
+            return $this->oltRegionDisplay($olt);
         }
 
         return $this->topNodeLabel($odp);
     }
 
-    /** Nama OLT dari rantai ODP (null bila rantai tak sampai OLT). */
+    /** OLT dari rantai ODP terjangkau? (dipakai command pemilih ODP contoh). */
     public function oltNameForOdp(Odp $odp): ?string
     {
-        return $this->oltNameClimb($odp);
+        return $this->oltDeviceClimb($odp)?->name;
     }
 
     /** Jalur = label induk langsung (ODC/OTB/closure). */
@@ -246,9 +254,9 @@ class IncidentLocationService
         return $dom !== null ? 'Wilayah '.$dom : null;
     }
 
-    private function oltNameClimb(Odp $odp): ?string
+    private function oltDeviceClimb(Odp $odp): ?OltDevice
     {
-        $self = $this->oltNameAt($odp);
+        $self = $this->oltDeviceAt($odp);
         if ($self !== null) {
             return $self;
         }
@@ -256,7 +264,7 @@ class IncidentLocationService
         $node = $odp->parent;
         $depth = 0;
         while ($node instanceof FiberNode && $depth < self::MAX_CLIMB) {
-            $olt = $this->oltNameAt($node);
+            $olt = $this->oltDeviceAt($node);
             if ($olt !== null) {
                 return $olt;
             }
@@ -267,7 +275,7 @@ class IncidentLocationService
         return null;
     }
 
-    private function oltNameAt(Odp|FiberNode $node): ?string
+    private function oltDeviceAt(Odp|FiberNode $node): ?OltDevice
     {
         $cables = $node->cablesAsFrom()->with('cores.oltDevice')->get()
             ->concat($node->cablesAsTo()->with('cores.oltDevice')->get());
@@ -275,12 +283,42 @@ class IncidentLocationService
         foreach ($cables as $cable) {
             foreach ($cable->cores as $core) {
                 if ($core->olt_device_id !== null && $core->oltDevice !== null) {
-                    return $core->oltDevice->name;
+                    return $core->oltDevice;
                 }
             }
         }
 
         return null;
+    }
+
+    /**
+     * Nama wilayah ramah untuk sebuah OLT: region_name bila diisi admin; bila
+     * kosong, nama OLT HANYA bila bukan hostname. Hostname (mis.
+     * c300.kaliwungu.bajastu.id) → null (tidak pernah ditampilkan di WA).
+     */
+    private function oltRegionDisplay(OltDevice $olt): ?string
+    {
+        $region = trim((string) ($olt->region_name ?? ''));
+        if ($region !== '') {
+            return $region;
+        }
+
+        $name = trim((string) ($olt->name ?? ''));
+        if ($name !== '' && ! $this->looksLikeHostname($name)) {
+            return $name;
+        }
+
+        return null;
+    }
+
+    /** Heuristik hostname: tanpa spasi + pola domain bertitik (a.b.c…). */
+    private function looksLikeHostname(string $s): bool
+    {
+        if ($s === '' || str_contains($s, ' ')) {
+            return false;
+        }
+
+        return (bool) preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i', $s);
     }
 
     private function topNodeLabel(Odp $odp): ?string

@@ -34,7 +34,7 @@ class IncidentLocationServiceTest extends TestCase
         $this->svc = new IncidentLocationService;
     }
 
-    private function odpUnderOlt(string $odpCode, string $odcLabel, ?string $oltName): Odp
+    private function odpUnderOlt(string $odpCode, string $odcLabel, ?string $oltName, ?string $regionName = null): Odp
     {
         $odc = FiberNode::factory()->create([
             'tenant_id' => $this->tenant->id,
@@ -50,6 +50,7 @@ class IncidentLocationServiceTest extends TestCase
                 'tenant_id' => $this->tenant->id,
                 'nas_id' => $nas->id,
                 'name' => $oltName,
+                'region_name' => $regionName,
             ]);
             $cable = FiberCable::factory()->create([
                 'tenant_id' => $this->tenant->id,
@@ -166,5 +167,50 @@ class IncidentLocationServiceTest extends TestCase
         $this->assertSame([], $this->svc->mapPoints($incident));
         // label jatuh ke scope_label bila tak ada wilayah/ODP.
         $this->assertSame('Gangguan area', $this->svc->label($incident));
+    }
+
+    // ---- v0.10.3 Nama Wilayah ----
+
+    public function test_wilayah_pakai_region_name_bila_diisi(): void
+    {
+        // OLT bernama hostname tapi region_name diisi admin → pakai region_name.
+        $odp = $this->odpUnderOlt('ODP-R1', 'ODC-PWG', 'c300.kaliwungu.bajastu.id', 'Kaliwungu');
+        $incident = $this->incident([
+            'scope_type' => OutageScopeType::Odp->value,
+            'scope_key' => (string) $odp->id,
+            'scope_label' => 'ODP ODP-R1',
+        ]);
+
+        $this->assertSame('ODP ODP-R1 · Jalur ODC-PWG · Wilayah Kaliwungu', $this->svc->label($incident));
+    }
+
+    public function test_hostname_olt_tidak_pernah_jadi_wilayah(): void
+    {
+        // OLT hanya punya hostname (region_name kosong) → bagian wilayah
+        // dihilangkan; hostname TIDAK PERNAH muncul di label.
+        $odp = $this->odpUnderOlt('ODP-R2', 'ODC-KELEP', 'c300.kaliwungu.bajastu.id', null);
+        $incident = $this->incident([
+            'scope_type' => OutageScopeType::Odp->value,
+            'scope_key' => (string) $odp->id,
+            'scope_label' => 'ODP ODP-R2',
+        ]);
+
+        $label = $this->svc->label($incident);
+        $this->assertSame('ODP ODP-R2 · Jalur ODC-KELEP', $label);
+        $this->assertStringNotContainsString('bajastu', $label);
+        $this->assertStringNotContainsString('c300', $label);
+    }
+
+    public function test_wilayah_pakai_nama_olt_bila_bukan_hostname(): void
+    {
+        // Nama OLT bukan hostname (ada "-", tanpa titik domain) → dipakai apa adanya.
+        $odp = $this->odpUnderOlt('ODP-R3', 'ODC-BMR', 'HSGQ-G02ID-BUMIREJA', null);
+        $incident = $this->incident([
+            'scope_type' => OutageScopeType::Odp->value,
+            'scope_key' => (string) $odp->id,
+            'scope_label' => 'ODP ODP-R3',
+        ]);
+
+        $this->assertSame('ODP ODP-R3 · Jalur ODC-BMR · Wilayah HSGQ-G02ID-BUMIREJA', $this->svc->label($incident));
     }
 }

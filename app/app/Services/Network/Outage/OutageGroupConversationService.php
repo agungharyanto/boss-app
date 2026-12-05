@@ -340,6 +340,15 @@ class OutageGroupConversationService
             : ($text !== null ? self::parseAnswer($text) : null);
 
         if ($answer === null) {
+            // Vote poll dikosongkan (semua pilihan dibatalkan): teks null, tanpa
+            // opsi/hash, tapi mereferensikan poll → catat + abaikan (bukan error).
+            if ($text === null && $pollMessageId !== null && $pollMessageId !== '') {
+                $incident = $this->findIncidentForAnswer($tenantId, $pollMessageId, $quotedMessageId, null);
+                if ($incident !== null && ! $this->conversationClosed($incident)) {
+                    $this->logEvent($incident, 'technician', 'group_answer_empty', 'Vote dikosongkan (pilihan dibatalkan) — diabaikan.', $this->resolveResponderIdentity($tenantId, $responder));
+                }
+            }
+
             return; // bukan jawaban yang dikenali — abaikan
         }
 
@@ -350,29 +359,114 @@ class OutageGroupConversationService
 
         $identity = $this->resolveResponderIdentity($tenantId, $responder);
 
-        // Insiden sudah ditutup → catat tapi abaikan efeknya.
-        if ($incident->status === OutageStatus::Resolved
-            || in_array($incident->group_state, [OutageGroupState::Resolved, OutageGroupState::NoAnswer], true)) {
+        // Insiden benar-benar ditutup (pulih/resolved) → catat tapi abaikan.
+        // CATATAN: NoAnswer SENGAJA tidak memblokir di sini — selama insiden
+        // masih terbuka, pemilih boleh mengganti pilihan (mis. TIDAK → YA).
+        if ($incident->status === OutageStatus::Resolved || $incident->group_state === OutageGroupState::Resolved) {
             $this->logEvent($incident, 'technician', 'group_answer_ignored', "Jawaban {$answer['action']} diabaikan (percakapan sudah ditutup).", $identity);
+
+            return;
+        }
+
+        // v0.10.4 — begitu notifikasi PELANGGAN dikirim, keputusan dikunci:
+        // perubahan vote tak boleh lagi membalik arah. customer_notified_at
+        // diisi v0.10.4; di v0.10.3 selalu null → perubahan bebas diterima.
+        if ($incident->customer_notified_at !== null) {
+            $this->logEvent($incident, 'technician', 'group_answer_locked', "Jawaban {$answer['action']} diabaikan (notifikasi pelanggan sudah dikirim — keputusan dikunci).", $identity);
 
             return;
         }
 
         $group = $this->router->resolveStrict($tenantId, WhatsappEventType::OutageGroupAlert->value) ?? $group;
 
+        // Ganti pilihan per PEMILIH: vote terbaru menang.
+        $voterKey = $this->voterKey($identity, $responder);
+        $signature = $this->decisionSignature($answer);
+        $previous = $incident->group_votes[$voterKey] ?? null;
+        $this->recordVote($incident, $voterKey, $answer, $signature);
+
+        // Pilihan SAMA dikirim ulang → tanpa balasan (idempoten).
+        if ($previous !== null && ($previous['signature'] ?? null) === $signature) {
+            $this->logEvent($incident, 'technician', 'group_answer_repeat', "Pilihan sama ({$answer['action']}) dikirim ulang — tanpa balasan.", $identity);
+
+            return;
+        }
+
+        // Pemilih ini punya pilihan BERBEDA sebelumnya → ini perubahan nyata.
+        $changed = $previous !== null;
+
         match ($answer['action']) {
-            'YA' => $this->applyYa($incident, $group, $answer['eta'], $identity),
-            'TIDAK' => $this->applyTidak($incident, $group, $identity),
-            'SELESAI' => $this->applySelesai($incident, $group, $identity),
-            'BELUM' => $this->applyBelum($incident, $group, $answer['eta'], $identity),
+            'YA' => $this->applyYa($incident, $group, $answer['eta'], $identity, $changed),
+            'TIDAK' => $this->applyTidak($incident, $group, $identity, $changed),
+            'SELESAI' => $this->applySelesai($incident, $group, $identity, $changed),
+            'BELUM' => $this->applyBelum($incident, $group, $answer['eta'], $identity, $changed),
             default => null,
         };
     }
 
-    private function applyYa(OutageIncident $incident, WhatsappNotificationGroup $group, ?int $eta, array $identity): void
+    private function conversationClosed(OutageIncident $incident): bool
+    {
+        return $incident->status === OutageStatus::Resolved
+            || $incident->group_state === OutageGroupState::Resolved
+            || $incident->customer_notified_at !== null;
+    }
+
+    /** Signature keputusan untuk deteksi "pilihan sama" per pemilih. */
+    private function decisionSignature(array $answer): string
+    {
+        return match ($answer['action']) {
+            'YA' => 'YA|'.($answer['eta'] ?? ''),
+            'BELUM' => 'BELUM|'.($answer['eta'] ?? ''),
+            default => $answer['action'],
+        };
+    }
+
+    /**
+     * Kunci pemilih (stabil per insiden, tanpa menyimpan nomor mentah — nomor
+     * di-hash). technician_id > nomor (hash) > push_name > anon.
+     *
+     * @param  array<string, mixed>  $identity
+     * @param  array{phone?: string, is_lid?: bool, push_name?: string}  $responder
+     */
+    private function voterKey(array $identity, array $responder): string
+    {
+        if (($identity['technician_id'] ?? null) !== null) {
+            return 'tech:'.$identity['technician_id'];
+        }
+
+        $phone = $responder['phone'] ?? null;
+        if ($phone !== null && $phone !== '') {
+            $isLid = (bool) ($responder['is_lid'] ?? false);
+            $basis = $isLid ? $phone : WhatsappPhone::normalize($phone);
+
+            return ($isLid ? 'lid:' : 'pn:').substr(hash('sha256', $basis), 0, 16);
+        }
+
+        $pushName = $identity['push_name'] ?? null;
+        if ($pushName !== null && $pushName !== '') {
+            return 'name:'.$pushName;
+        }
+
+        return 'anon';
+    }
+
+    private function recordVote(OutageIncident $incident, string $voterKey, array $answer, string $signature): void
+    {
+        $votes = $incident->group_votes ?? [];
+        $votes[$voterKey] = [
+            'action' => $answer['action'],
+            'eta' => $answer['eta'] ?? null,
+            'signature' => $signature,
+            'at' => now()->toIso8601String(),
+        ];
+        $incident->forceFill(['group_votes' => $votes])->save();
+    }
+
+    private function applyYa(OutageIncident $incident, WhatsappNotificationGroup $group, ?int $eta, array $identity, bool $changed = false): void
     {
         $eta = $eta ?? self::DEFAULT_YA_ETA;
         $etaAt = now()->addMinutes($eta);
+        // TIDAK → YA / ganti ETA: set ETA baru (membatalkan efek TIDAK).
         $incident->forceFill([
             'cause' => 'technician_work',
             'eta_at' => $etaAt,
@@ -381,25 +475,34 @@ class OutageGroupConversationService
             'reminder_sent_at' => null,
         ])->save();
 
-        $this->sendText($incident, $group, "Diterima — {$this->who($identity)} mengerjakan {$incident->code}, ETA {$eta} menit. Kami ingatkan menjelang ETA.");
-        $this->logEvent($incident, 'technician', 'group_answer_ya', "YA — dikerjakan, ETA {$eta} menit.", $identity);
+        $msg = $changed
+            ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} dikerjakan, ETA {$eta} menit."
+            : "Diterima — {$this->who($identity)} mengerjakan {$incident->code}, ETA {$eta} menit. Kami ingatkan menjelang ETA.";
+        $this->sendText($incident, $group, $msg);
+        $this->logEvent($incident, 'technician', 'group_answer_ya', ($changed ? 'UBAH→' : '')."YA — dikerjakan, ETA {$eta} menit.", $identity);
         $this->customerNotificationHook($incident, 'working');
     }
 
-    private function applyTidak(OutageIncident $incident, WhatsappNotificationGroup $group, array $identity): void
+    private function applyTidak(OutageIncident $incident, WhatsappNotificationGroup $group, array $identity, bool $changed = false): void
     {
+        // YA → TIDAK: batalkan eta_at (jangan tinggalkan ETA basi dari YA).
         $incident->forceFill([
             'cause' => 'no_technician_work',
+            'eta_at' => null,
             'group_state' => OutageGroupState::NoAnswer->value,
             'group_answered_by' => $identity,
+            'reminder_sent_at' => null,
         ])->save();
 
-        $this->sendText($incident, $group, "Diterima — {$incident->code} tidak ada pekerjaan dari sisi teknisi.");
-        $this->logEvent($incident, 'technician', 'group_answer_tidak', 'TIDAK — tidak ada pekerjaan.', $identity);
+        $msg = $changed
+            ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} tidak ada pekerjaan dari sisi teknisi."
+            : "Diterima — {$incident->code} tidak ada pekerjaan dari sisi teknisi.";
+        $this->sendText($incident, $group, $msg);
+        $this->logEvent($incident, 'technician', 'group_answer_tidak', ($changed ? 'UBAH→' : '').'TIDAK — tidak ada pekerjaan.', $identity);
         $this->customerNotificationHook($incident, 'no_work');
     }
 
-    private function applySelesai(OutageIncident $incident, WhatsappNotificationGroup $group, array $identity): void
+    private function applySelesai(OutageIncident $incident, WhatsappNotificationGroup $group, array $identity, bool $changed = false): void
     {
         $incident->forceFill([
             'group_state' => OutageGroupState::DoneReported->value,
@@ -407,11 +510,14 @@ class OutageGroupConversationService
             'reminder_sent_at' => now(), // penanda waktu SELESAI untuk cek "masih down" 10 menit
         ])->save();
 
-        $this->sendText($incident, $group, "Diterima — {$incident->code} dilaporkan SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.");
-        $this->logEvent($incident, 'technician', 'group_answer_selesai', 'SELESAI dilaporkan.', $identity);
+        $msg = $changed
+            ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} dilaporkan SELESAI. Kami pantau pemulihannya."
+            : "Diterima — {$incident->code} dilaporkan SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        $this->sendText($incident, $group, $msg);
+        $this->logEvent($incident, 'technician', 'group_answer_selesai', ($changed ? 'UBAH→' : '').'SELESAI dilaporkan.', $identity);
     }
 
-    private function applyBelum(OutageIncident $incident, WhatsappNotificationGroup $group, ?int $eta, array $identity): void
+    private function applyBelum(OutageIncident $incident, WhatsappNotificationGroup $group, ?int $eta, array $identity, bool $changed = false): void
     {
         $eta = $eta ?? self::DEFAULT_BELUM_ETA;
         $incident->forceFill([
@@ -421,8 +527,11 @@ class OutageGroupConversationService
             'reminder_sent_at' => null,
         ])->save();
 
-        $this->sendText($incident, $group, "Diterima — {$incident->code} diperpanjang {$eta} menit.");
-        $this->logEvent($incident, 'technician', 'group_answer_belum', "BELUM — perpanjang {$eta} menit.", $identity);
+        $msg = $changed
+            ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} diperpanjang {$eta} menit."
+            : "Diterima — {$incident->code} diperpanjang {$eta} menit.";
+        $this->sendText($incident, $group, $msg);
+        $this->logEvent($incident, 'technician', 'group_answer_belum', ($changed ? 'UBAH→' : '')."BELUM — perpanjang {$eta} menit.", $identity);
         $this->customerNotificationHook($incident, 'extended');
     }
 
@@ -743,7 +852,10 @@ class OutageGroupConversationService
 
     /**
      * v0.10.4 — titik kait notifikasi PELANGGAN. SENGAJA no-op di v0.10.3
-     * (hanya mencatat niat untuk audit; tidak mengirim apa pun ke pelanggan).
+     * (tidak mengirim apa pun ke pelanggan). Saat v0.10.4 benar-benar
+     * memberi tahu pelanggan, ia WAJIB mengisi $incident->customer_notified_at
+     * — penanda yang membuat handleGroupAnswer mengunci keputusan (perubahan
+     * vote setelahnya tidak lagi membalik arah; lihat conversationClosed()).
      */
     private function customerNotificationHook(OutageIncident $incident, string $trigger): void
     {

@@ -3,6 +3,46 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.3 — Outage Engine: WA Grup Teknisi 2-Arah + Lokasi Insiden + Allowlist Grup Gateway
+
+Sub-versi ketiga cluster v0.10.0 (Outage Engine). Insiden MASSAL memicu percakapan 2-arah di grup WhatsApp
+teknisi; lokasi insiden diturunkan otomatis dari topologi v0.16; gateway Go menerima pesan/vote grup.
+Diuji Agung lewat HP di grup "TEST Gangguan" (alur YA 30 → pengingat T-5 → SELESAI) dan disetujui.
+Konfigurasi live tidak diubah (Notifikasi Otomatis OFF, Mode Uji ON, selfcheck_mode simulasi).
+
+- **Event `outage_group_alert`** (kategori grup + template pembungkus). Pengaturan di `/settings/outage`:
+  `group_alert_enabled`, grup tujuan (route eksplisit), `group_answer_timeout_minutes` (default 10),
+  `group_max_messages_per_incident` (8) / `group_max_messages_per_hour` (20), baseline (insiden lama tidak
+  di-alert).
+- **Percakapan grup** (`OutageGroupConversationService`, command `outage:group-conversation` tiap menit
+  `withoutOverlapping`, idempoten, tanpa job delayed): poll alert "ada pekerjaan?" (YA ~30/~1 jam/~2 jam /
+  TIDAK) + detail teks; poll T-5 "sudah selesai?" (SELESAI / Belum +30 / Belum +1 jam); jawab via poll
+  ATAU teks (`G#### YA 60` / `SELESAI` / `BELUM 30`) ATAU reply (quoted). Alur state: None → Asked → Working
+  (YA+ETA) → AwaitingDone (T-5) → DoneReported (SELESAI) → Resolved (pulih); Asked → NoAnswer (TIDAK / 10
+  menit tanpa jawaban); peringatan "masih N down" 10 menit setelah SELESAI bila masih ada pelanggan down.
+- **Ganti pilihan vote (`270a4f0`):** vote terbaru per PEMILIH menang (`group_votes` JSON, kunci pemilih
+  di-hash — nomor tidak disimpan mentah). YA→TIDAK membatalkan `eta_at` (+`cause=no_technician_work`),
+  TIDAK→YA set ETA baru, ganti ETA (30→60) perbarui `eta_at`. Balasan perubahan nyata =
+  **"Jawaban diubah oleh {nama}: …"** (bukan "Diterima" kedua kali). Vote kosong (pilihan dibatalkan) →
+  diabaikan + dicatat (`group_answer_empty`). Pilihan SAMA dikirim ulang → tanpa balasan
+  (`group_answer_repeat`). NoAnswer tidak lagi mengunci percakapan (hanya `Resolved`), sehingga perubahan
+  diterima selama insiden terbuka. **`customer_notified_at`** (kolom baru) = penanda v0.10.4: begitu diisi
+  (saat pelanggan diberi tahu), perubahan vote dikunci.
+- **Otorisasi** = anggota grup gangguan TERDAFTAR saja (route `resolveStrict`, TIDAK fallback ke grup
+  Support default); pesan grup dicabangkan SEBELUM `routeToConversationOrFallback` (tidak pernah membalas
+  japri). Aturan insiden NAS baru (G0080/G0081 ditutup `closed_nas_rule`).
+- **`IncidentLocationService`** (satu sumber kebenaran lokasi, dipakai pesan grup / `/outage` / peta):
+  wilayah = `olt_devices.region_name` → nama OLT yang BUKAN hostname → alamat pelanggan; **hostname OLT
+  (mis. c300.kaliwungu.bajastu.id) tidak pernah tampil di WA**. Label per scope (ODP/VLAN/NAS/area); link
+  Google Maps ≤3 ODP (hanya koordinat, tanpa data pribadi). Halaman **`/outage/{code}/peta`** (Leaflet).
+- **Kolom `olt_devices.region_name`** ("Nama Wilayah") — field baru di form OLT (`/olt-devices`, izin sama
+  dengan edit OLT; diisi admin, tidak diisi otomatis).
+- **Insiden uji `held`** + `outage:test-group-alert` (`--resolve` menutup + pesan pulih, `--cleanup`
+  menghapus). Insiden uji wajib `held` agar tidak auto-resolve `IncidentCorrelator` sebelum vote diuji.
+- **Gateway Go (`e258485`):** allowlist grup inbound ber-HMAC persisten (disinkronkan dari `/settings/outage`),
+  payload `is_group`/`quoted_message_id`, kirim poll + terima `poll_vote` (decrypt `HashPollOptions`), retry
+  webhook 3×. Deploy gateway = `docker compose up -d --build whatsapp-gateway` (reconnect, bukan logout).
+
 ## v0.10.2 — Outage Engine: Sweep VLAN 9 berkala + Self-check PPPoE + Stabilitas Status
 
 Sub-versi kedua cluster v0.10.0 (Outage Engine). Menutup gap ~210 pelanggan "Tidak Terpantau" (PPPoE tidak

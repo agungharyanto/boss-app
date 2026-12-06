@@ -58,6 +58,21 @@ class OutageSettings extends Component
     /** Group id grup gangguan (whatsapp_notification_groups); null = belum dipilih. */
     public ?int $outage_group_id = null;
 
+    // v0.10.4 — notif gangguan ke pelanggan (satu arah).
+    public string $customer_notify_mode = 'uji';
+
+    public int $customer_notify_max_per_incident = 150;
+
+    public int $customer_notify_max_per_hour = 200;
+
+    public int $test_max_per_incident = 3;
+
+    public string $customer_notice_started_text = '';
+
+    public string $customer_notice_updated_text = '';
+
+    public string $customer_notice_resolved_text = '';
+
     public function mount(): void
     {
         abort_unless(Auth::user()?->can('outage.manage'), 403);
@@ -84,11 +99,42 @@ class OutageSettings extends Component
         $this->group_max_messages_per_incident = $s->group_max_messages_per_incident;
         $this->group_max_messages_per_hour = $s->group_max_messages_per_hour;
 
+        $this->customer_notify_mode = $s->customer_notify_mode ?? 'uji';
+        $this->customer_notify_max_per_incident = (int) $s->customer_notify_max_per_incident;
+        $this->customer_notify_max_per_hour = (int) $s->customer_notify_max_per_hour;
+        $this->test_max_per_incident = (int) $s->test_max_per_incident;
+        // Tampilkan teks efektif (override kolom atau default) agar editor tidak kosong.
+        $this->customer_notice_started_text = $s->startedText();
+        $this->customer_notice_updated_text = $s->updatedText();
+        $this->customer_notice_resolved_text = $s->resolvedText();
+
         $route = WhatsappGroupRoute::query()
             ->where('tenant_id', Auth::user()->tenant_id)
             ->where('category', WhatsappEventType::OutageGroupAlert->value)
             ->first();
         $this->outage_group_id = $route?->group_id;
+    }
+
+    /**
+     * Pratinjau teks tahap dengan placeholder contoh (display-only).
+     *
+     * @return array<string, string>
+     */
+    public function noticePreviews(): array
+    {
+        $vars = [
+            '{customer_name}' => 'Budi',
+            '{region}' => 'Kaliwungu',
+            '{eta}' => '14:30',
+            '{company_name}' => 'TOKEN WIFI',
+            '{cs_number}' => '0812xxxx',
+        ];
+
+        return [
+            'started' => strtr($this->customer_notice_started_text, $vars),
+            'updated' => strtr($this->customer_notice_updated_text, $vars),
+            'resolved' => strtr($this->customer_notice_resolved_text, $vars),
+        ];
     }
 
     /**
@@ -130,6 +176,13 @@ class OutageSettings extends Component
             'outage_group_id' => 'nullable|integer',
             'retention_transition_days' => 'integer|min:1|max:3650',
             'retention_incident_days' => 'integer|min:1|max:3650',
+            'customer_notify_mode' => 'in:off,uji,aktif',
+            'customer_notify_max_per_incident' => 'integer|min:1|max:5000',
+            'customer_notify_max_per_hour' => 'integer|min:1|max:5000',
+            'test_max_per_incident' => 'integer|min:1|max:20',
+            'customer_notice_started_text' => 'required|string|max:2000',
+            'customer_notice_updated_text' => 'required|string|max:2000',
+            'customer_notice_resolved_text' => 'required|string|max:2000',
         ]);
 
         $setting = OutageSetting::forTenant($tenantId);

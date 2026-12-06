@@ -2,6 +2,7 @@
 
 namespace App\Services\Whatsapp;
 
+use App\Enums\CustomerAutoSendResult;
 use App\Enums\WhatsappEventType;
 use App\Enums\WhatsappMessageStatus;
 use App\Jobs\SendWhatsappGroupMessageJob;
@@ -16,6 +17,7 @@ use App\Services\Company\CompanyProfileService;
 use App\Services\Payment\PaymentService;
 use App\Support\Whatsapp\CustomerAutoSendDecision;
 use App\Support\Whatsapp\InvoiceSendContext;
+use App\Support\Whatsapp\OutageSendContext;
 use App\Support\Whatsapp\WhatsappAttachment;
 use App\Support\WhatsappPhone;
 use Illuminate\Support\Facades\Log;
@@ -98,6 +100,95 @@ class WhatsappGatewayService
             fn (): bool => $this->templateService->resolve($eventType, $customer->tenant_id, $customer->reseller_id) !== null,
             $fromDeferral,
         );
+    }
+
+    /**
+     * v0.10.4 — notifikasi gangguan SATU ARAH ke pelanggan (event
+     * OutageCustomerNotice). KELAS URGENT: lewat gerbang dengan `urgent: true`
+     * (melewati jendela + plafon + slot batch; cek lain tetap). Template
+     * `outage_customer_notice` = pembungkus {outage_message}; teks per tahap
+     * sudah dirender penuh oleh OutageCustomerNotifier dan diteruskan sebagai
+     * $outageMessage.
+     *
+     *  - $context null  → jalur pelanggan NYATA (mode aktif) lewat gerbang
+     *    urgent. Tetap diblok bila saklar OFF / Mode Uji ON / opt-out / pemutus
+     *    / sesi putus / template nonaktif.
+     *  - $context diisi → jalur UJI insiden TEST (OutageSendContext): BYPASS
+     *    gerbang, kirim ke nomor uji ($context->recipientOverride) dengan
+     *    is_test=true + awalan "[UJI → Nama]". Satu-satunya pembangun context
+     *    ini = OutageCustomerNotifier (dijaga test arsitektur).
+     */
+    public function queueOutageCustomerNotice(
+        Customer $customer,
+        string $outageMessage,
+        ?OutageSendContext $context = null,
+    ): CustomerAutoSendDecision {
+        // Jalur UJI (context != null) — BYPASS gerbang, kirim ke nomor uji.
+        if ($context !== null) {
+            $log = $this->doCreateOutageNotice($customer, $outageMessage, $context);
+
+            return new CustomerAutoSendDecision(
+                $log !== null ? CustomerAutoSendResult::Queued : CustomerAutoSendResult::SkippedTemplateInactive,
+                $log,
+            );
+        }
+
+        // Jalur NYATA — lewat gerbang sebagai KELAS URGENT.
+        return $this->gate->process(
+            WhatsappEventType::OutageCustomerNotice,
+            $customer,
+            null,
+            fn (int $delaySeconds): ?WhatsappMessageLog => $this->doCreateOutageNotice($customer, $outageMessage, null, $delaySeconds),
+            fn (): bool => $this->templateService->resolve(WhatsappEventType::OutageCustomerNotice, $customer->tenant_id, $customer->reseller_id) !== null,
+            urgent: true,
+        );
+    }
+
+    /**
+     * Resolve template outage_customer_notice + render {outage_message} + log +
+     * dispatch. Return null = template nonaktif/belum ada.
+     */
+    private function doCreateOutageNotice(
+        Customer $customer,
+        string $outageMessage,
+        ?OutageSendContext $context,
+        int $delaySeconds = 0,
+    ): ?WhatsappMessageLog {
+        $template = $this->templateService->resolve(WhatsappEventType::OutageCustomerNotice, $customer->tenant_id, $customer->reseller_id);
+
+        if ($template === null) {
+            Log::warning("WhatsappGatewayService: no active template resolved for outage_customer_notice (tenant_id={$customer->tenant_id}) — skipping send.");
+
+            return null;
+        }
+
+        $rendered = ($context?->captionPrefix ?? '').$this->templateService->render($template->content, ['outage_message' => $outageMessage]);
+
+        // Mode Uji insiden TEST: penerima DIGANTI ke nomor uji; default = nomor
+        // pelanggan asli (jalur NYATA/aktif).
+        $recipientRaw = $context?->recipientOverride ?? $customer->phone_number;
+
+        $log = WhatsappMessageLog::create([
+            'tenant_id' => $customer->tenant_id,
+            'reseller_id' => $customer->reseller_id,
+            'customer_id' => $customer->id,
+            'invoice_id' => null,
+            'phone_number' => WhatsappPhone::normalize($recipientRaw),
+            'event_type' => WhatsappEventType::OutageCustomerNotice,
+            'template_id' => $template->id,
+            'rendered_content' => $rendered,
+            'is_test' => $context?->isTest ?? false,
+            'status' => WhatsappMessageStatus::Queued,
+            'queued_at' => now(),
+        ]);
+
+        $sessionKey = WhatsappSession::sessionKeyFor($customer->reseller_id);
+
+        SendWhatsappMessageJob::dispatch($log->id)
+            ->onQueue('whatsapp-'.$sessionKey)
+            ->delay($delaySeconds);
+
+        return $log;
     }
 
     /**

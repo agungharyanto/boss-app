@@ -12,9 +12,23 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class OutageSetting extends Model
 {
+    /** v0.10.4 — teks default per tahap notif pelanggan (editable; null → ini). */
+    public const DEFAULT_STARTED_TEXT = 'Halo {customer_name}, saat ini sedang ada perbaikan jaringan di area {region}. Layanan internet Anda mungkin terganggu. Estimasi selesai pukul {eta}. Mohon maaf atas ketidaknyamanannya. — {company_name} (CS {cs_number})';
+
+    public const DEFAULT_UPDATED_TEXT = 'Halo {customer_name}, perbaikan jaringan di area {region} masih berlangsung. Estimasi selesai diperbarui menjadi pukul {eta}. Mohon maaf atas ketidaknyamanannya. — {company_name}';
+
+    public const DEFAULT_RESOLVED_TEXT = 'Halo {customer_name}, perbaikan jaringan di area {region} sudah selesai dan layanan sudah normal kembali. Bila internet Anda masih bermasalah, silakan matikan lalu nyalakan modem, atau hubungi CS {cs_number}. Terima kasih. — {company_name}';
+
     protected $fillable = [
         'tenant_id',
         'outage_enabled',
+        'customer_notify_mode',
+        'customer_notify_max_per_incident',
+        'customer_notify_max_per_hour',
+        'test_max_per_incident',
+        'customer_notice_started_text',
+        'customer_notice_updated_text',
+        'customer_notice_resolved_text',
         'grace_minutes',
         'vlan9_sweep_minutes',
         'cr_timeout_seconds',
@@ -40,6 +54,9 @@ class OutageSetting extends Model
     {
         return [
             'outage_enabled' => 'boolean',
+            'customer_notify_max_per_incident' => 'integer',
+            'customer_notify_max_per_hour' => 'integer',
+            'test_max_per_incident' => 'integer',
             'grace_minutes' => 'integer',
             'vlan9_sweep_minutes' => 'integer',
             'cr_timeout_seconds' => 'integer',
@@ -71,6 +88,37 @@ class OutageSetting extends Model
         };
     }
 
+    /** v0.10.4 — mode notif pelanggan: off | uji | aktif. */
+    public function customerNotifyModeLabel(): string
+    {
+        return match ($this->customer_notify_mode) {
+            'off' => 'Mati',
+            'aktif' => 'Aktif',
+            default => 'Uji',
+        };
+    }
+
+    /** Teks tahap (override kolom bila ada; selain itu default konstan). */
+    public function startedText(): string
+    {
+        return $this->textOrDefault($this->customer_notice_started_text, self::DEFAULT_STARTED_TEXT);
+    }
+
+    public function updatedText(): string
+    {
+        return $this->textOrDefault($this->customer_notice_updated_text, self::DEFAULT_UPDATED_TEXT);
+    }
+
+    public function resolvedText(): string
+    {
+        return $this->textOrDefault($this->customer_notice_resolved_text, self::DEFAULT_RESOLVED_TEXT);
+    }
+
+    private function textOrDefault(?string $value, string $default): string
+    {
+        return $value !== null && trim($value) !== '' ? $value : $default;
+    }
+
     public function tenant(): BelongsTo
     {
         return $this->belongsTo(Tenant::class);
@@ -86,6 +134,10 @@ class OutageSetting extends Model
             ['tenant_id' => $tenantId],
             [
                 'outage_enabled' => true,
+                'customer_notify_mode' => 'uji',
+                'customer_notify_max_per_incident' => 150,
+                'customer_notify_max_per_hour' => 200,
+                'test_max_per_incident' => 3,
                 'grace_minutes' => 4,
                 'vlan9_sweep_minutes' => 5,
                 'cr_timeout_seconds' => 10,

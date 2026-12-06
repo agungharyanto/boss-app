@@ -89,6 +89,7 @@ class CustomerAutoSendGate
         Closure $queueAction,
         Closure $templateActive,
         bool $fromDeferral = false,
+        bool $urgent = false,
     ): CustomerAutoSendDecision {
         $tenantId = (int) $customer->tenant_id;
         $resellerId = $customer->reseller_id;
@@ -115,13 +116,17 @@ class CustomerAutoSendGate
             return $this->transient($event, $tenantId, $customer, $invoice, CustomerAutoSendResult::SessionDown, $fromDeferral);
         }
 
-        // 5. Di luar jendela jam.
-        if (! $this->withinWindow($settings)) {
+        // 5. Di luar jendela jam. KELAS URGENT (v0.10.4, outage_customer_notice)
+        // MELEWATI cek ini — gangguan dikirim jam berapa pun. Cek lain tetap.
+        if (! $urgent && ! $this->withinWindow($settings)) {
             return $this->transient($event, $tenantId, $customer, $invoice, CustomerAutoSendResult::OutsideWindow, $fromDeferral);
         }
 
-        // 6. Plafon harian gabungan.
-        if ($this->queuedToday($tenantId) >= $this->cap($settings)) {
+        // 6. Plafon harian gabungan. KELAS URGENT melewati cek ini (outage punya
+        // batas per-insiden/per-jam sendiri di OutageCustomerNotifier; lagipula
+        // OutageCustomerNotice tidak masuk autoEvents() → queuedToday tak
+        // menghitungnya). Cek lain tetap.
+        if (! $urgent && $this->queuedToday($tenantId) >= $this->cap($settings)) {
             return $this->transient($event, $tenantId, $customer, $invoice, CustomerAutoSendResult::CapReached, $fromDeferral);
         }
 
@@ -156,11 +161,15 @@ class CustomerAutoSendGate
         // seperti OutsideWindow (slot monoton naik → kandidat berikut pasti juga
         // lewat; kursor TIDAK berubah). customer_registered → DEFERRED via
         // transient(); jalur lain → recordOncePerDay + orkestrator tick-stop.
-        $slot = $this->batchPlanner->reserveSlot($tenantId, $resellerId, $settings ?? WorkOrderDispatchSettings::forTenant($tenantId));
-        if ($slot === null) {
-            return $this->transient($event, $tenantId, $customer, $invoice, CustomerAutoSendResult::OutsideWindow, $fromDeferral);
+        // KELAS URGENT (v0.10.4) MELEWATI slot batch → delay 0 (kirim segera).
+        $delaySeconds = 0;
+        if (! $urgent) {
+            $slot = $this->batchPlanner->reserveSlot($tenantId, $resellerId, $settings ?? WorkOrderDispatchSettings::forTenant($tenantId));
+            if ($slot === null) {
+                return $this->transient($event, $tenantId, $customer, $invoice, CustomerAutoSendResult::OutsideWindow, $fromDeferral);
+            }
+            $delaySeconds = max(0, $slot->getTimestamp() - now()->getTimestamp());
         }
-        $delaySeconds = max(0, $slot->getTimestamp() - now()->getTimestamp());
 
         // 9. Antre sungguhan dengan delay batch (template di-resolve ulang di
         // closure; null saat race deaktivasi tetap → SkippedTemplateInactive).

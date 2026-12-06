@@ -198,6 +198,25 @@ enum WhatsappEventType: string
      */
     case OutageGroupAlert = 'outage_group_alert';
 
+    /**
+     * v0.10.4 — notifikasi SATU ARAH ke PELANGGAN terdampak insiden MASSAL yang
+     * dijawab teknisi YA: perbaikan + ETA (started), update ETA diperpanjang
+     * (updated), selesai saat pulih (resolved). Penerima: pelanggan
+     * (`customers.phone_number`). Dirutekan lewat "jalur pelanggan"
+     * (WhatsappGatewayService), TAPI sebagai KELAS URGENT: gerbang
+     * CustomerAutoSendGate melewati cek jendela jam + plafon gabungan + slot
+     * batch (dikirim jam berapa pun), namun TETAP patuh saklar utama/opt-out/
+     * pemutus/sesi/template/Mode Uji. SENGAJA TIDAK masuk autoEvents() → tidak
+     * menghitung plafon gabungan maupun pemutus invoice. Template
+     * `outage_customer_notice` = pembungkus {outage_message} (teks per tahap
+     * disusun OutageCustomerNotifier dari outage_settings). Mode uji: insiden
+     * TEST → kirim sungguhan ke nomor uji lewat konteks kirim uji (bypass
+     * gerbang, pola yang sama dengan kirim manual PDF invoice); insiden nyata →
+     * dicatat "simulated" tanpa kirim. Pertanyaan ke pelanggan + tiket = v0.10.5.
+     * Satu-satunya event type pelanggan baru yang diizinkan di sub-versi ini.
+     */
+    case OutageCustomerNotice = 'outage_customer_notice';
+
     public function label(): string
     {
         return match ($this) {
@@ -218,6 +237,7 @@ enum WhatsappEventType: string
             self::InvoiceIssued => 'Tagihan Terbit (PDF ke Pelanggan)',
             self::OnuProvisioningFailed => 'Provisioning OLT/ONU Gagal (Grup/Admin)',
             self::OutageGroupAlert => 'Gangguan Massal (Grup Teknisi)',
+            self::OutageCustomerNotice => 'Notifikasi Gangguan ke Pelanggan',
         };
     }
 }

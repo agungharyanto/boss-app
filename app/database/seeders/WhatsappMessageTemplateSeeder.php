@@ -85,6 +85,10 @@ class WhatsappMessageTemplateSeeder extends Seeder
             // lalu diisi ke {outage_message}. Admin boleh menambah header/footer
             // tetap di sekitar {outage_message} lewat UI Template WA.
             WhatsappEventType::OutageGroupAlert->value => '{outage_message}',
+            // v0.10.4 — pembungkus notif gangguan ke pelanggan; teks per tahap
+            // (started/updated/resolved) disusun OutageCustomerNotifier dari
+            // outage_settings, lalu dirender ke {outage_message}.
+            WhatsappEventType::OutageCustomerNotice->value => '{outage_message}',
         ];
 
         Tenant::all()->each(function (Tenant $tenant) use ($defaults) {

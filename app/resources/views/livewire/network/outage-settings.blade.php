@@ -136,6 +136,64 @@
             <p class="text-xs text-gray-500 mt-2">Menyalakan saklar men-set baseline ke waktu simpan — hanya insiden yang dibuka setelahnya yang di-alert (insiden lama tidak).</p>
         </div>
 
+        {{-- v0.10.4 — Notif gangguan ke pelanggan (satu arah) --}}
+        <div class="border rounded-lg p-4 space-y-4">
+            <h2 class="font-semibold">Notifikasi Gangguan ke Pelanggan</h2>
+            <p class="text-xs text-gray-500">Notif SATU ARAH untuk insiden MASSAL yang dijawab teknisi "Ya": perbaikan + ETA, update saat ETA diperpanjang, dan selesai saat pulih. Dikirim jam berapa pun (kelas urgent — melewati jendela jam &amp; plafon harian gabungan).</p>
+
+            <div>
+                <label class="block text-sm font-medium mb-1">Mode notif pelanggan</label>
+                <select wire:model="customer_notify_mode" class="w-full border-gray-300 rounded-md text-sm">
+                    <option value="off">Mati (tidak ada notif pelanggan)</option>
+                    <option value="uji">Uji (insiden nyata disimulasikan; insiden TEST dikirim ke nomor uji)</option>
+                    <option value="aktif">Aktif (kirim ke pelanggan sungguhan)</option>
+                </select>
+                @error('customer_notify_mode')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                <p class="text-xs text-amber-700 mt-1">"Aktif" TETAP butuh <b>Notifikasi Otomatis ON</b> dan <b>Mode Uji OFF</b> di Konfig WA Gateway — selama keduanya belum disetel, notif ke pelanggan nyata akan diblok gerbang (tercatat sebagai dilewati). Insiden TEST selalu dikirim ke nomor uji saja.</p>
+            </div>
+
+            <div class="grid gap-4 sm:grid-cols-3">
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks notif / insiden</label>
+                    <input type="number" wire:model="customer_notify_max_per_incident" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('customer_notify_max_per_incident')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks notif / jam (tenant)</label>
+                    <input type="number" wire:model="customer_notify_max_per_hour" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('customer_notify_max_per_hour')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks kirim uji / tahap (insiden TEST)</label>
+                    <input type="number" wire:model="test_max_per_incident" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('test_max_per_incident')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+            </div>
+
+            @php($previews = $this->noticePreviews())
+            <div class="space-y-3">
+                <div>
+                    <label class="block text-sm font-medium mb-1">Teks "Perbaikan dimulai" (started)</label>
+                    <textarea wire:model="customer_notice_started_text" rows="3" class="w-full border-gray-300 rounded-md text-sm"></textarea>
+                    @error('customer_notice_started_text')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                    <p class="text-xs text-gray-500 mt-1">Pratinjau: {{ $previews['started'] }}</p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Teks "Update ETA" (updated)</label>
+                    <textarea wire:model="customer_notice_updated_text" rows="3" class="w-full border-gray-300 rounded-md text-sm"></textarea>
+                    @error('customer_notice_updated_text')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                    <p class="text-xs text-gray-500 mt-1">Pratinjau: {{ $previews['updated'] }}</p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Teks "Selesai" (resolved)</label>
+                    <textarea wire:model="customer_notice_resolved_text" rows="3" class="w-full border-gray-300 rounded-md text-sm"></textarea>
+                    @error('customer_notice_resolved_text')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                    <p class="text-xs text-gray-500 mt-1">Pratinjau: {{ $previews['resolved'] }}</p>
+                </div>
+                <p class="text-xs text-gray-500">Placeholder: <code>{customer_name}</code> <code>{region}</code> <code>{eta}</code> <code>{company_name}</code> <code>{cs_number}</code>.</p>
+            </div>
+        </div>
+
         <button type="submit" class="px-4 py-2 bg-primary text-white rounded-md text-sm">Simpan</button>
     </form>
 </div>

@@ -119,13 +119,14 @@ class WhatsappGatewayService
      *    ini = OutageCustomerNotifier (dijaga test arsitektur).
      */
     public function queueOutageCustomerNotice(
+        WhatsappEventType $event,
         Customer $customer,
-        string $outageMessage,
+        array $variables,
         ?OutageSendContext $context = null,
     ): CustomerAutoSendDecision {
         // Jalur UJI (context != null) — BYPASS gerbang, kirim ke nomor uji.
         if ($context !== null) {
-            $log = $this->doCreateOutageNotice($customer, $outageMessage, $context);
+            $log = $this->doCreateOutageNotice($event, $customer, $variables, $context);
 
             return new CustomerAutoSendDecision(
                 $log !== null ? CustomerAutoSendResult::Queued : CustomerAutoSendResult::SkippedTemplateInactive,
@@ -135,34 +136,36 @@ class WhatsappGatewayService
 
         // Jalur NYATA — lewat gerbang sebagai KELAS URGENT.
         return $this->gate->process(
-            WhatsappEventType::OutageCustomerNotice,
+            $event,
             $customer,
             null,
-            fn (int $delaySeconds): ?WhatsappMessageLog => $this->doCreateOutageNotice($customer, $outageMessage, null, $delaySeconds),
-            fn (): bool => $this->templateService->resolve(WhatsappEventType::OutageCustomerNotice, $customer->tenant_id, $customer->reseller_id) !== null,
+            fn (int $delaySeconds): ?WhatsappMessageLog => $this->doCreateOutageNotice($event, $customer, $variables, null, $delaySeconds),
+            fn (): bool => $this->templateService->resolve($event, $customer->tenant_id, $customer->reseller_id) !== null,
             urgent: true,
         );
     }
 
     /**
-     * Resolve template outage_customer_notice + render {outage_message} + log +
-     * dispatch. Return null = template nonaktif/belum ada.
+     * Resolve template event gangguan (outage_customer_notice[_updated|_resolved])
+     * + render variabel ({customer_name}/{region}/{eta}/{company_name}/{cs_number})
+     * + log + dispatch. Return null = template nonaktif/belum ada.
      */
     private function doCreateOutageNotice(
+        WhatsappEventType $event,
         Customer $customer,
-        string $outageMessage,
+        array $variables,
         ?OutageSendContext $context,
         int $delaySeconds = 0,
     ): ?WhatsappMessageLog {
-        $template = $this->templateService->resolve(WhatsappEventType::OutageCustomerNotice, $customer->tenant_id, $customer->reseller_id);
+        $template = $this->templateService->resolve($event, $customer->tenant_id, $customer->reseller_id);
 
         if ($template === null) {
-            Log::warning("WhatsappGatewayService: no active template resolved for outage_customer_notice (tenant_id={$customer->tenant_id}) — skipping send.");
+            Log::warning("WhatsappGatewayService: no active template resolved for {$event->value} (tenant_id={$customer->tenant_id}) — skipping send.");
 
             return null;
         }
 
-        $rendered = ($context?->captionPrefix ?? '').$this->templateService->render($template->content, ['outage_message' => $outageMessage]);
+        $rendered = ($context?->captionPrefix ?? '').$this->templateService->render($template->content, $variables);
 
         // Mode Uji insiden TEST: penerima DIGANTI ke nomor uji; default = nomor
         // pelanggan asli (jalur NYATA/aktif).
@@ -174,7 +177,7 @@ class WhatsappGatewayService
             'customer_id' => $customer->id,
             'invoice_id' => null,
             'phone_number' => WhatsappPhone::normalize($recipientRaw),
-            'event_type' => WhatsappEventType::OutageCustomerNotice,
+            'event_type' => $event,
             'template_id' => $template->id,
             'rendered_content' => $rendered,
             'is_test' => $context?->isTest ?? false,

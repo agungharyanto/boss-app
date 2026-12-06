@@ -217,6 +217,19 @@ enum WhatsappEventType: string
      */
     case OutageCustomerNotice = 'outage_customer_notice';
 
+    /**
+     * v0.10.4 (perbaikan) — tahap UPDATED (estimasi ETA diperbarui) dan RESOLVED
+     * (perbaikan selesai) notifikasi gangguan ke pelanggan. Dipisah jadi event
+     * sendiri (keputusan Agung) supaya teks tiap tahap dikelola di halaman
+     * Template WA Gateway seperti event pelanggan lain. Keduanya di luar
+     * autoEvents() (kelas urgent, sama OutageCustomerNotice). Variabel disuplai
+     * OutageCustomerNotifier: {customer_name} {region} {eta} {company_name}
+     * {cs_number} (resolved tanpa {eta}).
+     */
+    case OutageCustomerNoticeUpdated = 'outage_customer_notice_updated';
+
+    case OutageCustomerNoticeResolved = 'outage_customer_notice_resolved';
+
     public function label(): string
     {
         return match ($this) {
@@ -237,7 +250,39 @@ enum WhatsappEventType: string
             self::InvoiceIssued => 'Tagihan Terbit (PDF ke Pelanggan)',
             self::OnuProvisioningFailed => 'Provisioning OLT/ONU Gagal (Grup/Admin)',
             self::OutageGroupAlert => 'Gangguan Massal (Grup Teknisi)',
-            self::OutageCustomerNotice => 'Notifikasi Gangguan ke Pelanggan',
+            self::OutageCustomerNotice => 'Gangguan — Perbaikan dimulai',
+            self::OutageCustomerNoticeUpdated => 'Gangguan — Estimasi diperbarui',
+            self::OutageCustomerNoticeResolved => 'Gangguan — Perbaikan selesai',
+        };
+    }
+
+    /**
+     * v0.10.4 — kelompok tampilan di halaman Template WA Gateway. Event notif
+     * gangguan ke pelanggan dikelompokkan "Gangguan"; sisanya "Umum".
+     */
+    public function templateGroup(): string
+    {
+        return match ($this) {
+            self::OutageCustomerNotice,
+            self::OutageCustomerNoticeUpdated,
+            self::OutageCustomerNoticeResolved => 'Gangguan',
+            default => 'Umum',
+        };
+    }
+
+    /**
+     * Placeholder yang tersedia untuk ditampilkan ke admin di editor template.
+     * Fokus v0.10.4: event gangguan ke pelanggan. [] = tidak ada hint khusus.
+     *
+     * @return list<string>
+     */
+    public function templatePlaceholders(): array
+    {
+        return match ($this) {
+            self::OutageCustomerNotice,
+            self::OutageCustomerNoticeUpdated => ['{customer_name}', '{region}', '{eta}', '{company_name}', '{cs_number}'],
+            self::OutageCustomerNoticeResolved => ['{customer_name}', '{region}', '{company_name}', '{cs_number}'],
+            default => [],
         };
     }
 }

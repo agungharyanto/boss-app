@@ -209,6 +209,56 @@ class IncidentLocationService
         return $this->dominantCustomerArea($incident);
     }
 
+    /**
+     * v0.10.4 — wilayah ramah pelanggan untuk notif gangguan. Prioritas:
+     *  1. olt_devices.region_name APA ADANYA (tanpa potong),
+     *  2. nama ODC (jalur) / kode ODP,
+     *  3. desa/kelurahan dari alamat (diringkas, tanpa memotong di tengah kata),
+     *  4. "lokasi Anda" bila tak ada yang layak.
+     */
+    public function customerNoticeRegion(OutageIncident $incident): string
+    {
+        $odps = $this->odpsFor($incident);
+
+        $regionNames = $odps->map(fn (Odp $o) => $this->oltRegionNameRaw($o))->filter()->all();
+        if ($regionNames !== []) {
+            return $this->dominantValue($regionNames);
+        }
+
+        $names = $odps->map(fn (Odp $o) => trim((string) ($this->pathForOdp($o) ?? $this->odpCode($o))))
+            ->filter(fn ($n) => $n !== '')
+            ->all();
+        if ($names !== []) {
+            return $this->dominantValue($names);
+        }
+
+        $village = $this->dominantCustomerArea($incident);
+        if ($village !== null && trim($village) !== '') {
+            return $village;
+        }
+
+        return 'lokasi Anda';
+    }
+
+    private function oltRegionNameRaw(Odp $odp): ?string
+    {
+        $olt = $this->oltDeviceClimb($odp);
+        $region = trim((string) ($olt?->region_name ?? ''));
+
+        return $region !== '' ? $region : null;
+    }
+
+    /**
+     * @param  list<string>  $values
+     */
+    private function dominantValue(array $values): string
+    {
+        $counts = array_count_values($values);
+        arsort($counts);
+
+        return (string) array_key_first($counts);
+    }
+
     // ---- internal --------------------------------------------------------
 
     /**
@@ -375,22 +425,43 @@ class IncidentLocationService
         return (string) array_key_first($counts);
     }
 
-    /** Ambil "desa/kelurahan" terbaik dari alamat bebas (heuristik ringan). */
+    /**
+     * Ambil "desa/kelurahan" terbaik dari alamat bebas (heuristik ringan).
+     * v0.10.4: berhenti di kata kunci administratif (kec/kab/kota/rt/rw/koma/
+     * provinsi) supaya tidak menyapu "Kec … Cilacap Jawa Tengah" dan TIDAK
+     * memotong di tengah kata.
+     */
     private function areaFromAddress(string $address): ?string
     {
-        $address = trim($address);
+        $address = trim((string) preg_replace('/\s+/', ' ', $address));
         if ($address === '') {
             return null;
         }
 
-        if (preg_match('/\b(?:ds\.?|desa|kel\.?|kelurahan)\s+([A-Za-z0-9 ]{3,40})/i', $address, $m)) {
-            return trim($m[1]);
+        if (preg_match('/\b(?:ds\.?|desa|kel\.?|kelurahan)\s+([A-Za-z][A-Za-z ]*?)(?=\s*(?:,|$|\b(?:kec|kecamatan|kab|kabupaten|kota|rt|rw|kode|prov|provinsi)\b))/i', $address, $m)) {
+            $name = trim($m[1]);
+            if ($name !== '') {
+                return $name;
+            }
         }
 
-        // Cadangan: segmen pertama (sebelum koma), dipangkas.
+        // Cadangan: segmen pertama (sebelum koma), dibatasi di batas kata.
         $first = trim(explode(',', $address)[0]);
 
-        return $first !== '' ? mb_substr($first, 0, 40) : null;
+        return $first !== '' ? $this->limitWords($first, 30) : null;
+    }
+
+    /** Potong string pada batas kata terakhir ≤ $max (tidak di tengah kata). */
+    private function limitWords(string $s, int $max): string
+    {
+        if (mb_strlen($s) <= $max) {
+            return $s;
+        }
+
+        $cut = mb_substr($s, 0, $max);
+        $sp = mb_strrpos($cut, ' ');
+
+        return rtrim($sp !== false && $sp > 0 ? mb_substr($cut, 0, $sp) : $cut);
     }
 
     private function odpCode(Odp $odp): string

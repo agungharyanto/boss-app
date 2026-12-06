@@ -213,4 +213,34 @@ class IncidentLocationServiceTest extends TestCase
 
         $this->assertSame('ODP ODP-R3 · Jalur ODC-BMR · Wilayah HSGQ-G02ID-BUMIREJA', $this->svc->label($incident));
     }
+
+    // ---- v0.10.4 customerNoticeRegion ----
+
+    public function test_customer_notice_region_alamat_tidak_terpotong_di_tengah_kata(): void
+    {
+        $incident = $this->incident();
+
+        $cust = Customer::factory()->create([
+            'tenant_id' => $this->tenant->id,
+            'address' => 'Dusun Kaliadem Rt 002 Rw 002 Kel Kaliwungu Kec Kedungreja Cilacap Jawa Tengah',
+        ]);
+        $sub = Subscription::factory()->create([
+            'tenant_id' => $this->tenant->id,
+            'customer_id' => $cust->id,
+        ]);
+        OutageIncidentCustomer::create([
+            'incident_id' => $incident->id,
+            'customer_id' => $cust->id,
+            'subscription_id' => $sub->id,
+            'down_at' => now(),
+        ]);
+
+        $this->assertSame('Kaliwungu', $this->svc->customerNoticeRegion($incident));
+    }
+
+    public function test_customer_notice_region_fallback_lokasi_anda(): void
+    {
+        $incident = $this->incident();
+        $this->assertSame('lokasi Anda', $this->svc->customerNoticeRegion($incident));
+    }
 }

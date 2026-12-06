@@ -44,6 +44,9 @@ class WhatsappGatewayIndex extends Component
 
     public bool $showTemplateForm = false;
 
+    /** v0.10.4 — placeholder yang ditampilkan di editor untuk event terpilih. */
+    public array $editingPlaceholders = [];
+
     public string $statusFilter = '';
 
     // Dipakai BERSAMA oleh tab Pesan Keluar (WhatsappMessageLog.reseller_id) DAN
@@ -272,6 +275,7 @@ class WhatsappGatewayIndex extends Component
         $this->editingEventType = $eventType;
         $this->editingContent = $template?->content ?? '';
         $this->editingIsActive = $template?->is_active ?? true;
+        $this->editingPlaceholders = (WhatsappEventType::tryFrom($eventType)?->templatePlaceholders()) ?? [];
         $this->showTemplateForm = true;
     }
 
@@ -605,8 +609,11 @@ class WhatsappGatewayIndex extends Component
                     'default' => $default,
                     'effective_content' => $own?->content ?? $default?->content ?? '—',
                     'is_override' => $own !== null,
+                    'group' => $eventType->templateGroup(),
+                    'placeholders' => $eventType->templatePlaceholders(),
                 ];
-            });
+            })
+            ->groupBy('group'); // v0.10.4 — dikelompokkan (mis. "Gangguan").
 
         $logs = WhatsappMessageLog::query()
             ->knownEventType()

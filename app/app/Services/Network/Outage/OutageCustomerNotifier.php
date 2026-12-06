@@ -4,6 +4,7 @@ namespace App\Services\Network\Outage;
 
 use App\Enums\CustomerAutoSendResult;
 use App\Enums\OutageScopeType;
+use App\Enums\WhatsappEventType;
 use App\Models\Customer;
 use App\Models\CustomerLinkState;
 use App\Models\OutageCustomerNotification;
@@ -180,6 +181,12 @@ class OutageCustomerNotifier
             return $stats; // tak ada nomor uji → jangan kirim apa pun ke pelanggan nyata
         }
 
+        // Event per tahap (teks dikelola di Template WA Gateway) + variabel yang
+        // tidak bergantung pelanggan (region/eta), dihitung sekali.
+        $event = $this->eventForStage($stage);
+        $region = $this->location->customerNoticeRegion($incident);
+        $etaStr = $this->formatEta($incident);
+
         foreach ($members as $m) {
             if ($this->alreadyRecorded($incident->id, $m->customer_id, $stage, $etaVersion)) {
                 continue;
@@ -223,7 +230,7 @@ class OutageCustomerNotifier
                 continue;
             }
 
-            $message = $this->renderStageText($incident, $customer, $setting, $stage);
+            $variables = $this->buildVariables($incident, $customer, $region, $etaStr);
 
             if ($isTest) {
                 // Insiden TEST → kirim SUNGGUHAN ke nomor uji (bypass gerbang).
@@ -232,7 +239,7 @@ class OutageCustomerNotifier
                     isTest: true,
                     captionPrefix: "[UJI → {$customer->name}]\n",
                 );
-                $decision = $this->gateway->queueOutageCustomerNotice($customer, $message, $context);
+                $decision = $this->gateway->queueOutageCustomerNotice($event, $customer, $variables, $context);
                 if ($decision->result === CustomerAutoSendResult::Queued) {
                     $this->record($incident, $customer, $stage, $etaVersion, OutageCustomerNotification::DECISION_SENT, null, true, $decision->log?->id);
                     $stats['sent']++;
@@ -254,7 +261,7 @@ class OutageCustomerNotifier
 
             // mode aktif → lewat gerbang KELAS URGENT (tetap diblok bila saklar
             // OFF / Mode Uji ON / opt-out / pemutus / sesi putus / template).
-            $decision = $this->gateway->queueOutageCustomerNotice($customer, $message);
+            $decision = $this->gateway->queueOutageCustomerNotice($event, $customer, $variables);
             [$decisionValue, $reason] = $this->mapGateResult($decision->result);
             $this->record($incident, $customer, $stage, $etaVersion, $decisionValue, $reason, false, $decision->log?->id);
             if ($decisionValue === OutageCustomerNotification::DECISION_SENT) {
@@ -348,26 +355,65 @@ class OutageCustomerNotifier
         return $perHour >= (int) $setting->customer_notify_max_per_hour;
     }
 
-    private function renderStageText(OutageIncident $incident, Customer $customer, OutageSetting $setting, string $stage): string
+    private function eventForStage(string $stage): WhatsappEventType
+    {
+        return match ($stage) {
+            OutageCustomerNotification::STAGE_UPDATED => WhatsappEventType::OutageCustomerNoticeUpdated,
+            OutageCustomerNotification::STAGE_RESOLVED => WhatsappEventType::OutageCustomerNoticeResolved,
+            default => WhatsappEventType::OutageCustomerNotice,
+        };
+    }
+
+    /**
+     * Variabel template gangguan. Teks lengkap kini ada di template WA
+     * (per event); notifier hanya menyuplai nilai. {region}/{eta} dihitung
+     * sekali per insiden lalu dipakai ulang; {company_name}/{cs_number}
+     * di-cache per tenant+reseller.
+     *
+     * @return array<string, string>
+     */
+    private function buildVariables(OutageIncident $incident, Customer $customer, string $region, string $eta): array
     {
         $company = $this->companyFor($incident->tenant_id, $customer->reseller_id);
         $companyName = $company['brand_name'] !== ''
             ? $company['brand_name']
             : ($company['legal_name'] !== '' ? $company['legal_name'] : 'kami');
 
-        $template = match ($stage) {
-            OutageCustomerNotification::STAGE_UPDATED => $setting->updatedText(),
-            OutageCustomerNotification::STAGE_RESOLVED => $setting->resolvedText(),
-            default => $setting->startedText(),
-        };
-
-        return $this->templates->render($template, [
+        return [
             'customer_name' => $customer->name,
-            'region' => $this->location->dominantRegion($incident) ?? ($incident->scope_label ?? 'area Anda'),
-            'eta' => $incident->eta_at?->timezone(config('app.timezone'))->format('H:i') ?? '-',
+            'region' => $region,
+            'eta' => $eta,
             'company_name' => $companyName,
             'cs_number' => $company['cs'],
-        ]);
+        ];
+    }
+
+    /**
+     * {eta} = "HH:MM" bila ETA hari ini; "HH:MM besok" bila besok; "HH:MM, d M"
+     * (mis. "08:30, 8 Des") bila lebih jauh. "-" bila ETA kosong (resolved
+     * tak memakai {eta}).
+     */
+    private function formatEta(OutageIncident $incident): string
+    {
+        if ($incident->eta_at === null) {
+            return '-';
+        }
+
+        $tz = config('app.timezone');
+        $eta = $incident->eta_at->copy()->timezone($tz);
+        $hm = $eta->format('H:i');
+        $today = now()->timezone($tz)->startOfDay();
+        $etaDay = $eta->copy()->startOfDay();
+        $diffDays = (int) $today->diffInDays($etaDay, false);
+
+        if ($diffDays === 0) {
+            return $hm;
+        }
+        if ($diffDays === 1) {
+            return $hm.' besok';
+        }
+
+        return $hm.', '.$eta->locale('id')->translatedFormat('j M');
     }
 
     /**

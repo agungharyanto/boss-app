@@ -68,10 +68,16 @@ class OutageCustomerNotifierTest extends TestCase
         WhatsappSession::factory()->create([
             'tenant_id' => $tenant->id, 'reseller_id' => null, 'status' => WhatsappSessionStatus::Connected,
         ]);
-        WhatsappMessageTemplate::create([
-            'tenant_id' => $tenant->id, 'reseller_id' => null,
-            'event_type' => WhatsappEventType::OutageCustomerNotice->value, 'content' => '{outage_message}', 'is_active' => true,
-        ]);
+        foreach ([
+            WhatsappEventType::OutageCustomerNotice->value => 'Perbaikan di {region}, selesai pukul {eta}. {customer_name} — {company_name} CS {cs_number}',
+            WhatsappEventType::OutageCustomerNoticeUpdated->value => 'Update {region}, ETA pukul {eta}. {customer_name} — {company_name}',
+            WhatsappEventType::OutageCustomerNoticeResolved->value => 'Selesai {region}. {customer_name} — {company_name} CS {cs_number}',
+        ] as $event => $content) {
+            WhatsappMessageTemplate::create([
+                'tenant_id' => $tenant->id, 'reseller_id' => null,
+                'event_type' => $event, 'content' => $content, 'is_active' => true,
+            ]);
+        }
 
         return $tenant;
     }
@@ -306,8 +312,47 @@ class OutageCustomerNotifierTest extends TestCase
         $this->assertCount(1, $resolved);
         $this->assertSame('sent', $resolved->first()->decision);
         $this->assertTrue((bool) $resolved->first()->is_test);
-        // Kedua tahap (started + resolved) terkirim ke nomor uji, bukan simulated.
-        $this->assertSame(2, WhatsappMessageLog::where('event_type', WhatsappEventType::OutageCustomerNotice->value)->where('is_test', true)->count());
+        // Kedua tahap (started + resolved, event berbeda) terkirim ke nomor uji.
+        $this->assertSame(2, WhatsappMessageLog::where('event_type', 'like', 'outage_customer_notice%')->where('is_test', true)->count());
+    }
+
+    // ── tiap tahap memakai event/template masing-masing ───────────────────
+
+    public function test_tiap_tahap_pakai_event_masing_masing(): void
+    {
+        $tenant = $this->tenant('uji');
+        $incident = $this->incident($tenant, held: true, etaMinutes: 30);
+        $incident->forceFill(['scope_label' => 'TEST — uji'])->save();
+        $this->member($tenant, $incident, status: 'online');
+
+        $this->notifier()->handle($incident, 'working');
+        $incident->forceFill(['eta_at' => now()->addMinutes(60)])->save();
+        $this->notifier()->handle($incident, 'extended');
+        $incident->forceFill(['status' => OutageStatus::Resolved->value, 'held' => false])->save();
+        $this->notifier()->handle($incident, 'resolved');
+
+        $events = WhatsappMessageLog::where('event_type', 'like', 'outage_customer_notice%')->pluck('event_type')->map(fn ($e) => $e instanceof \BackedEnum ? $e->value : $e)->sort()->values()->all();
+        $this->assertSame([
+            'outage_customer_notice',
+            'outage_customer_notice_resolved',
+            'outage_customer_notice_updated',
+        ], $events);
+    }
+
+    public function test_eta_beda_hari_dirender_dengan_penanda(): void
+    {
+        $tenant = $this->tenant('uji');
+        // ETA besok 08:30 (sekarang di-set 03:00 WIB di setUp).
+        $incident = $this->incident($tenant, held: true, etaMinutes: 0);
+        $incident->forceFill(['scope_label' => 'TEST — uji', 'eta_at' => now()->addDay()->setTime(8, 30)])->save();
+        $this->member($tenant, $incident, status: 'online');
+
+        $this->notifier()->handle($incident, 'working');
+
+        $log = WhatsappMessageLog::where('event_type', WhatsappEventType::OutageCustomerNotice->value)->first();
+        $this->assertNotNull($log);
+        $this->assertStringContainsString('besok', $log->rendered_content);
+        $this->assertStringContainsString('08:30', $log->rendered_content);
     }
 
     public function test_trigger_no_work_tidak_mengirim(): void

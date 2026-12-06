@@ -170,27 +170,11 @@
                 </div>
             </div>
 
-            @php($previews = $this->noticePreviews())
-            <div class="space-y-3">
-                <div>
-                    <label class="block text-sm font-medium mb-1">Teks "Perbaikan dimulai" (started)</label>
-                    <textarea wire:model="customer_notice_started_text" rows="3" class="w-full border-gray-300 rounded-md text-sm"></textarea>
-                    @error('customer_notice_started_text')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
-                    <p class="text-xs text-gray-500 mt-1">Pratinjau: {{ $previews['started'] }}</p>
-                </div>
-                <div>
-                    <label class="block text-sm font-medium mb-1">Teks "Update ETA" (updated)</label>
-                    <textarea wire:model="customer_notice_updated_text" rows="3" class="w-full border-gray-300 rounded-md text-sm"></textarea>
-                    @error('customer_notice_updated_text')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
-                    <p class="text-xs text-gray-500 mt-1">Pratinjau: {{ $previews['updated'] }}</p>
-                </div>
-                <div>
-                    <label class="block text-sm font-medium mb-1">Teks "Selesai" (resolved)</label>
-                    <textarea wire:model="customer_notice_resolved_text" rows="3" class="w-full border-gray-300 rounded-md text-sm"></textarea>
-                    @error('customer_notice_resolved_text')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
-                    <p class="text-xs text-gray-500 mt-1">Pratinjau: {{ $previews['resolved'] }}</p>
-                </div>
-                <p class="text-xs text-gray-500">Placeholder: <code>{customer_name}</code> <code>{region}</code> <code>{eta}</code> <code>{company_name}</code> <code>{cs_number}</code>.</p>
+            <div class="rounded-md bg-gray-50 border border-gray-200 p-3 text-sm">
+                <p class="text-gray-700">Teks pesan 3 tahap (Perbaikan dimulai / Estimasi diperbarui / Perbaikan selesai) kini diatur di
+                    <a href="{{ route('web.whatsapp-gateway.index') }}" class="text-primary hover:underline font-medium">Template WA Gateway</a>
+                    (grup "Gangguan"), seperti template pelanggan lain.</p>
+                <p class="text-xs text-gray-500 mt-1">Placeholder tersedia: <code>{customer_name}</code> <code>{region}</code> <code>{eta}</code> <code>{company_name}</code> <code>{cs_number}</code>.</p>
             </div>
         </div>
 

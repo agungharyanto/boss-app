@@ -83,7 +83,7 @@ class CustomerAutoSendGateUrgentTest extends TestCase
         $customer = $this->customer($tenant);
 
         // Jam 03:00 WIB = DI LUAR jendela 08-20.
-        $urgent = $this->gateway()->queueOutageCustomerNotice($customer, 'Perbaikan jaringan.');
+        $urgent = $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $customer, ['region' => 'Kaliwungu']);
         $this->assertSame(CustomerAutoSendResult::Queued, $urgent->result);
         $this->assertNotNull($urgent->log);
         // Tanpa delay batch.
@@ -112,7 +112,7 @@ class CustomerAutoSendGateUrgentTest extends TestCase
         $normal = $this->gateway()->buildAndQueueGated(WhatsappEventType::InvoiceDueReminder, $customer);
         $this->assertSame(CustomerAutoSendResult::CapReached, $normal->result);
 
-        $urgent = $this->gateway()->queueOutageCustomerNotice($customer, 'Perbaikan jaringan.');
+        $urgent = $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $customer, ['region' => 'Kaliwungu']);
         $this->assertSame(CustomerAutoSendResult::Queued, $urgent->result);
     }
 
@@ -122,30 +122,30 @@ class CustomerAutoSendGateUrgentTest extends TestCase
 
         // Saklar OFF.
         $t1 = $this->tenantReady(['customer_auto_notify_enabled' => false]);
-        $this->assertSame(CustomerAutoSendResult::SkippedAutoNotifyOff, $this->gateway()->queueOutageCustomerNotice($this->customer($t1), 'x')->result);
+        $this->assertSame(CustomerAutoSendResult::SkippedAutoNotifyOff, $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $this->customer($t1), ['region' => 'Kaliwungu'])->result);
 
         // Mode Uji ON → Simulated (jalur gerbang, bukan TEST).
         $t2 = $this->tenantReady(['invoice_pdf_test_mode_enabled' => true]);
-        $this->assertSame(CustomerAutoSendResult::Simulated, $this->gateway()->queueOutageCustomerNotice($this->customer($t2), 'x')->result);
+        $this->assertSame(CustomerAutoSendResult::Simulated, $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $this->customer($t2), ['region' => 'Kaliwungu'])->result);
 
         // Opt-out.
         $t3 = $this->tenantReady();
-        $this->assertSame(CustomerAutoSendResult::SkippedOptOut, $this->gateway()->queueOutageCustomerNotice($this->customer($t3, ['auto_notify_opt_out' => true]), 'x')->result);
+        $this->assertSame(CustomerAutoSendResult::SkippedOptOut, $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $this->customer($t3, ['auto_notify_opt_out' => true]), ['region' => 'Kaliwungu'])->result);
 
         // Sesi putus.
         $t4 = $this->tenantReady();
         WhatsappSession::where('tenant_id', $t4->id)->update(['status' => WhatsappSessionStatus::LoggedOut]);
-        $this->assertSame(CustomerAutoSendResult::SessionDown, $this->gateway()->queueOutageCustomerNotice($this->customer($t4), 'x')->result);
+        $this->assertSame(CustomerAutoSendResult::SessionDown, $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $this->customer($t4), ['region' => 'Kaliwungu'])->result);
 
         // Pemutus terbuka.
         $t5 = $this->tenantReady();
         CustomerAutoSendBreaker::create(['tenant_id' => $t5->id, 'session_key' => 'direct', 'is_open' => true, 'consecutive_failures' => 10]);
-        $this->assertSame(CustomerAutoSendResult::BreakerOpen, $this->gateway()->queueOutageCustomerNotice($this->customer($t5), 'x')->result);
+        $this->assertSame(CustomerAutoSendResult::BreakerOpen, $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $this->customer($t5), ['region' => 'Kaliwungu'])->result);
 
         // Template nonaktif.
         $t6 = $this->tenantReady();
         WhatsappMessageTemplate::where('tenant_id', $t6->id)->where('event_type', WhatsappEventType::OutageCustomerNotice->value)->update(['is_active' => false]);
-        $this->assertSame(CustomerAutoSendResult::SkippedTemplateInactive, $this->gateway()->queueOutageCustomerNotice($this->customer($t6), 'x')->result);
+        $this->assertSame(CustomerAutoSendResult::SkippedTemplateInactive, $this->gateway()->queueOutageCustomerNotice(WhatsappEventType::OutageCustomerNotice, $this->customer($t6), ['region' => 'Kaliwungu'])->result);
     }
 
     public function test_outage_tidak_menghitung_plafon_dan_pemutus_invoice(): void

@@ -159,22 +159,30 @@
 
     {{-- TEMPLATE --}}
     @if ($tab === 'template')
-        <div class="space-y-4">
-            @foreach ($templates as $row)
-                <div class="p-4 rounded-md border border-gray-200">
-                    <div class="flex items-center justify-between mb-2">
-                        <h3 class="font-medium text-gray-800">{{ $row->event_type->label() }}</h3>
-                        <div class="flex gap-3 text-sm">
-                            <button wire:click="editTemplate('{{ $row->event_type->value }}')" class="text-primary hover:underline">Edit</button>
-                            @if (! $isAdmin && $row->is_override)
-                                <button wire:click="resetTemplateToDefault('{{ $row->event_type->value }}')" class="text-gray-500 hover:underline">Reset ke Default ISP</button>
+        <div class="space-y-6">
+            @foreach ($templates as $group => $rows)
+                <div class="space-y-3">
+                    <h2 class="text-sm font-semibold text-gray-700 border-b pb-1">{{ $group }}</h2>
+                    @foreach ($rows as $row)
+                        <div class="p-4 rounded-md border border-gray-200">
+                            <div class="flex items-center justify-between mb-2">
+                                <h3 class="font-medium text-gray-800">{{ $row->event_type->label() }}</h3>
+                                <div class="flex gap-3 text-sm">
+                                    <button wire:click="editTemplate('{{ $row->event_type->value }}')" class="text-primary hover:underline">Edit</button>
+                                    @if (! $isAdmin && $row->is_override)
+                                        <button wire:click="resetTemplateToDefault('{{ $row->event_type->value }}')" class="text-gray-500 hover:underline">Reset ke Default ISP</button>
+                                    @endif
+                                </div>
+                            </div>
+                            @if (! $isAdmin)
+                                <p class="text-xs text-gray-400 mb-1">{{ $row->is_override ? 'Override reseller aktif' : 'Memakai template default ISP' }}</p>
+                            @endif
+                            <p class="text-sm text-gray-600 whitespace-pre-line">{{ $row->effective_content }}</p>
+                            @if ($row->placeholders !== [])
+                                <p class="text-xs text-gray-400 mt-2">Placeholder: @foreach ($row->placeholders as $ph)<code>{{ $ph }}</code> @endforeach</p>
                             @endif
                         </div>
-                    </div>
-                    @if (! $isAdmin)
-                        <p class="text-xs text-gray-400 mb-1">{{ $row->is_override ? 'Override reseller aktif' : 'Memakai template default ISP' }}</p>
-                    @endif
-                    <p class="text-sm text-gray-600 whitespace-pre-line">{{ $row->effective_content }}</p>
+                    @endforeach
                 </div>
             @endforeach
         </div>
@@ -184,9 +192,13 @@
                     <h3 class="font-medium text-gray-800">Edit Template</h3>
                     <textarea wire:model="editingContent" rows="6" class="block w-full rounded-md border-gray-300 shadow-sm text-sm"></textarea>
                     @error('editingContent') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
-                    <p class="text-xs text-gray-400">
-                        Variabel tersedia: {customer_name}, {customer_id}, {invoice_number}, {due_date}, {total_amount}, {package_name}, {company_name}, {payment_link}
-                    </p>
+                    @if ($editingPlaceholders !== [])
+                        <p class="text-xs text-gray-500">Placeholder tersedia: @foreach ($editingPlaceholders as $ph)<code>{{ $ph }}</code> @endforeach</p>
+                    @else
+                        <p class="text-xs text-gray-400">
+                            Variabel tersedia: {customer_name}, {customer_id}, {invoice_number}, {due_date}, {total_amount}, {package_name}, {company_name}, {payment_link}
+                        </p>
+                    @endif
                     <label class="flex items-center gap-2 text-sm text-gray-700">
                         <input type="checkbox" wire:model="editingIsActive" class="rounded border-gray-300">
                         Aktif

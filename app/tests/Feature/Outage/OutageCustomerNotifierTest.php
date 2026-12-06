@@ -287,6 +287,29 @@ class OutageCustomerNotifierTest extends TestCase
 
     // ── trigger yang tidak relevan di v0.10.4 ──────────────────────────────
 
+    // ── resolved insiden TEST tetap ke nomor uji walau held dibersihkan ────
+
+    public function test_resolved_insiden_test_tetap_ke_nomor_uji_meski_held_dibersihkan(): void
+    {
+        $tenant = $this->tenant('uji');
+        $incident = $this->incident($tenant, held: true);
+        $incident->forceFill(['scope_label' => 'TEST — uji'])->save();
+        $this->member($tenant, $incident, status: 'online'); // TEST dianggap down
+
+        $this->notifier()->handle($incident, 'working'); // started → nomor uji
+
+        // Simulasikan outage:test-group-alert --resolve (held dibersihkan dulu).
+        $incident->forceFill(['held' => false, 'status' => OutageStatus::Resolved->value])->save();
+        $this->notifier()->handle($incident, 'resolved');
+
+        $resolved = OutageCustomerNotification::where('incident_id', $incident->id)->where('stage', 'resolved')->get();
+        $this->assertCount(1, $resolved);
+        $this->assertSame('sent', $resolved->first()->decision);
+        $this->assertTrue((bool) $resolved->first()->is_test);
+        // Kedua tahap (started + resolved) terkirim ke nomor uji, bukan simulated.
+        $this->assertSame(2, WhatsappMessageLog::where('event_type', WhatsappEventType::OutageCustomerNotice->value)->where('is_test', true)->count());
+    }
+
     public function test_trigger_no_work_tidak_mengirim(): void
     {
         $tenant = $this->tenant('uji');

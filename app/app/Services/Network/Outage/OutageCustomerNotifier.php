@@ -169,8 +169,11 @@ class OutageCustomerNotifier
     private function issueStage(OutageIncident $incident, OutageSetting $setting, string $mode, string $stage, $members, bool $requireDown = true): array
     {
         $stats = ['sent' => 0, 'simulated' => 0, 'skipped' => 0];
-        $isTest = (bool) $incident->held;
-        $etaVersion = $stage === OutageCustomerNotification::STAGE_RESOLVED ? null : $incident->eta_at;
+        $isTest = $this->isTestIncident($incident);
+        // Hanya 'updated' diversi per-ETA (tiap perpanjangan = notif baru).
+        // 'started' sekali per pelanggan (eta_at null → dedup per-pelanggan,
+        // tak terpengaruh perubahan ETA); 'resolved' sekali (eta_at null).
+        $etaVersion = $stage === OutageCustomerNotification::STAGE_UPDATED ? $incident->eta_at : null;
 
         $testRecipient = $isTest ? $this->testRecipient($incident->tenant_id) : null;
         if ($isTest && ($testRecipient === null || $testRecipient === '')) {
@@ -416,6 +419,17 @@ class OutageCustomerNotifier
             'body' => "Notif pelanggan {$stageLabel}: {$stats['sent']} terkirim, {$stats['simulated']} simulasi, {$stats['skipped']} dikecualikan/dilewati.",
             'meta' => $stats + ['trigger' => $trigger, 'held' => (bool) $incident->held],
         ]);
+    }
+
+    /**
+     * Insiden TEST = held ATAU scope_label berawalan "TEST". `held` dibersihkan
+     * oleh `outage:test-group-alert --resolve` SEBELUM pemulihan diproses, jadi
+     * tahap RESOLVED harus tetap dikenali TEST lewat scope_label (konsisten
+     * dengan penanda TEST di v0.10.3: held + scope_label TEST%).
+     */
+    private function isTestIncident(OutageIncident $incident): bool
+    {
+        return (bool) $incident->held || str_starts_with((string) $incident->scope_label, 'TEST');
     }
 
     private function testRecipient(int $tenantId): ?string

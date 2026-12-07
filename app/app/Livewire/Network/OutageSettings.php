@@ -67,6 +67,25 @@ class OutageSettings extends Component
 
     public int $test_max_per_incident = 3;
 
+    // v0.10.5 — pertanyaan dua arah ke pelanggan + tiket.
+    public int $inquiry_debounce_minutes = 15;
+
+    public int $inquiry_reply_timeout_minutes = 30;
+
+    public int $mass_inquiry_sample_size = 10;
+
+    public int $mass_power_threshold = 2;
+
+    public int $followup_extend_minutes = 60;
+
+    public string $intentional_long_until = '21:00';
+
+    public int $inquiry_max_help_resend = 2;
+
+    public int $inquiry_cooldown_hours = 24;
+
+    public int $test_max_inquiry_per_incident = 1;
+
     public function mount(): void
     {
         abort_unless(Auth::user()?->can('outage.manage'), 403);
@@ -97,6 +116,16 @@ class OutageSettings extends Component
         $this->customer_notify_max_per_incident = (int) $s->customer_notify_max_per_incident;
         $this->customer_notify_max_per_hour = (int) $s->customer_notify_max_per_hour;
         $this->test_max_per_incident = (int) $s->test_max_per_incident;
+
+        $this->inquiry_debounce_minutes = (int) $s->inquiry_debounce_minutes;
+        $this->inquiry_reply_timeout_minutes = (int) $s->inquiry_reply_timeout_minutes;
+        $this->mass_inquiry_sample_size = (int) $s->mass_inquiry_sample_size;
+        $this->mass_power_threshold = (int) $s->mass_power_threshold;
+        $this->followup_extend_minutes = (int) $s->followup_extend_minutes;
+        $this->intentional_long_until = (string) $s->intentional_long_until;
+        $this->inquiry_max_help_resend = (int) $s->inquiry_max_help_resend;
+        $this->inquiry_cooldown_hours = (int) $s->inquiry_cooldown_hours;
+        $this->test_max_inquiry_per_incident = (int) $s->test_max_inquiry_per_incident;
 
         $route = WhatsappGroupRoute::query()
             ->where('tenant_id', Auth::user()->tenant_id)
@@ -148,6 +177,15 @@ class OutageSettings extends Component
             'customer_notify_max_per_incident' => 'integer|min:1|max:5000',
             'customer_notify_max_per_hour' => 'integer|min:1|max:5000',
             'test_max_per_incident' => 'integer|min:1|max:20',
+            'inquiry_debounce_minutes' => 'integer|min:1|max:1440',
+            'inquiry_reply_timeout_minutes' => 'integer|min:1|max:1440',
+            'mass_inquiry_sample_size' => 'integer|min:1|max:500',
+            'mass_power_threshold' => 'integer|min:1|max:500',
+            'followup_extend_minutes' => 'integer|min:1|max:1440',
+            'intentional_long_until' => ['regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'inquiry_max_help_resend' => 'integer|min:0|max:10',
+            'inquiry_cooldown_hours' => 'integer|min:1|max:168',
+            'test_max_inquiry_per_incident' => 'integer|min:1|max:20',
         ]);
 
         $setting = OutageSetting::forTenant($tenantId);

@@ -38,6 +38,15 @@ class OutageSetting extends Model
         'group_alert_baseline_at',
         'retention_transition_days',
         'retention_incident_days',
+        'inquiry_debounce_minutes',
+        'inquiry_reply_timeout_minutes',
+        'mass_inquiry_sample_size',
+        'mass_power_threshold',
+        'followup_extend_minutes',
+        'intentional_long_until',
+        'inquiry_max_help_resend',
+        'inquiry_cooldown_hours',
+        'test_max_inquiry_per_incident',
     ];
 
     protected function casts(): array
@@ -65,6 +74,14 @@ class OutageSetting extends Model
             'group_alert_baseline_at' => 'datetime',
             'retention_transition_days' => 'integer',
             'retention_incident_days' => 'integer',
+            'inquiry_debounce_minutes' => 'integer',
+            'inquiry_reply_timeout_minutes' => 'integer',
+            'mass_inquiry_sample_size' => 'integer',
+            'mass_power_threshold' => 'integer',
+            'followup_extend_minutes' => 'integer',
+            'inquiry_max_help_resend' => 'integer',
+            'inquiry_cooldown_hours' => 'integer',
+            'test_max_inquiry_per_incident' => 'integer',
         ];
     }
 
@@ -125,6 +142,15 @@ class OutageSetting extends Model
                 'group_max_messages_per_hour' => 20,
                 'retention_transition_days' => 30,
                 'retention_incident_days' => 180,
+                'inquiry_debounce_minutes' => 15,
+                'inquiry_reply_timeout_minutes' => 30,
+                'mass_inquiry_sample_size' => 10,
+                'mass_power_threshold' => 2,
+                'followup_extend_minutes' => 60,
+                'intentional_long_until' => '21:00',
+                'inquiry_max_help_resend' => 2,
+                'inquiry_cooldown_hours' => 24,
+                'test_max_inquiry_per_incident' => 1,
             ]
         );
     }

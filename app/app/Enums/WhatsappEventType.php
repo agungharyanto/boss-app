@@ -230,6 +230,44 @@ enum WhatsappEventType: string
 
     case OutageCustomerNoticeResolved = 'outage_customer_notice_resolved';
 
+    /**
+     * v0.10.5 — pertanyaan DUA ARAH ke PELANGGAN terdampak gangguan (balas angka
+     * 1-4): 1 listrik padam, 2 modem dimatikan sebentar, 3 dimatikan lebih lama,
+     * 4 tidak tahu. Penerima: pelanggan. Dikirim lewat jalur yang SAMA dengan
+     * OutageCustomerNotice (WhatsappGatewayService::queueOutageCustomerNotice,
+     * KELAS URGENT: lewati jendela + plafon + slot batch; tetap patuh saklar/
+     * opt-out/pemutus/sesi/template/Mode Uji). SENGAJA di luar autoEvents() →
+     * tak menghitung plafon/pemutus invoice. Mode uji: insiden nyata dicatat
+     * 'simulated' (nol kirim, nol percakapan aktif); insiden TEST → kirim
+     * sungguhan ke nomor uji (konteks kirim uji, maks 1 pertanyaan per insiden
+     * TEST). Balasan diproses OutageCustomerConversationService. Teks di
+     * Template WA Gateway (grup "Gangguan").
+     *   {customer_name} {down_at} {company_name} {cs_number}
+     */
+    case OutageCustomerInquiry = 'outage_customer_inquiry';
+
+    /**
+     * v0.10.5 — konfirmasi atas jawaban pelanggan (1/2/3/4/durasi). Variabel
+     * {jawaban} + {tindak_lanjut} disusun OutageCustomerConversationService
+     * (termasuk {incident_code}/{eta} yang sudah dirender ke dalam {tindak_lanjut}).
+     *   {customer_name} {jawaban} {tindak_lanjut} {company_name} {cs_number}
+     */
+    case OutageCustomerInquiryAck = 'outage_customer_inquiry_ack';
+
+    /**
+     * v0.10.5 — tanya ulang saat ETA "modem sengaja dimatikan" tiba tapi masih
+     * terputus: "apakah modem sudah dinyalakan? 1 sudah / 2 belum".
+     *   {customer_name} {company_name}
+     */
+    case OutageCustomerInquiryFollowup = 'outage_customer_inquiry_followup';
+
+    /**
+     * v0.10.5 — koneksi pelanggan sudah normal kembali; menutup percakapan yang
+     * masih terbuka bagi pelanggan yang pernah ditanya.
+     *   {customer_name} {company_name} {cs_number}
+     */
+    case OutageCustomerInquiryClosed = 'outage_customer_inquiry_closed';
+
     public function label(): string
     {
         return match ($this) {
@@ -253,6 +291,10 @@ enum WhatsappEventType: string
             self::OutageCustomerNotice => 'Gangguan — Perbaikan dimulai',
             self::OutageCustomerNoticeUpdated => 'Gangguan — Estimasi diperbarui',
             self::OutageCustomerNoticeResolved => 'Gangguan — Perbaikan selesai',
+            self::OutageCustomerInquiry => 'Gangguan — Pertanyaan ke pelanggan',
+            self::OutageCustomerInquiryAck => 'Gangguan — Konfirmasi jawaban',
+            self::OutageCustomerInquiryFollowup => 'Gangguan — Tanya ulang (modem dinyalakan?)',
+            self::OutageCustomerInquiryClosed => 'Gangguan — Koneksi normal kembali',
         };
     }
 
@@ -265,7 +307,11 @@ enum WhatsappEventType: string
         return match ($this) {
             self::OutageCustomerNotice,
             self::OutageCustomerNoticeUpdated,
-            self::OutageCustomerNoticeResolved => 'Gangguan',
+            self::OutageCustomerNoticeResolved,
+            self::OutageCustomerInquiry,
+            self::OutageCustomerInquiryAck,
+            self::OutageCustomerInquiryFollowup,
+            self::OutageCustomerInquiryClosed => 'Gangguan',
             default => 'Umum',
         };
     }
@@ -282,6 +328,10 @@ enum WhatsappEventType: string
             self::OutageCustomerNotice,
             self::OutageCustomerNoticeUpdated => ['{customer_name}', '{region}', '{eta}', '{company_name}', '{cs_number}'],
             self::OutageCustomerNoticeResolved => ['{customer_name}', '{region}', '{company_name}', '{cs_number}'],
+            self::OutageCustomerInquiry => ['{customer_name}', '{down_at}', '{company_name}', '{cs_number}'],
+            self::OutageCustomerInquiryAck => ['{customer_name}', '{jawaban}', '{tindak_lanjut}', '{company_name}', '{cs_number}'],
+            self::OutageCustomerInquiryFollowup => ['{customer_name}', '{company_name}'],
+            self::OutageCustomerInquiryClosed => ['{customer_name}', '{company_name}', '{cs_number}'],
             default => [],
         };
     }

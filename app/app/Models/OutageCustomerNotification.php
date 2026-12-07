@@ -18,6 +18,15 @@ class OutageCustomerNotification extends Model
 
     public const STAGE_RESOLVED = 'resolved';
 
+    /** v0.10.5 — jejak pertanyaan dua arah ke pelanggan. */
+    public const STAGE_INQUIRY = 'inquiry';
+
+    public const STAGE_ACK = 'ack';
+
+    public const STAGE_FOLLOWUP = 'followup';
+
+    public const STAGE_CLOSED = 'closed';
+
     public const DECISION_SENT = 'sent';
 
     public const DECISION_SIMULATED = 'simulated';

@@ -3,6 +3,69 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.5 — Outage Engine: Pertanyaan Dua Arah ke Pelanggan + Tiket Minimal
+
+Pertanyaan dua arah ke pelanggan terdampak gangguan (balas angka 1-4 / kata
+kunci / durasi), ralat jawaban, dan tiket gangguan minimal. Diuji Agung dari HP
+dan disetujui; merged `develop`→`main`, tagged `v0.10.5` (2026-12-08).
+
+- **Event (4, di luar `autoEvents`):** `outage_customer_inquiry` (pertanyaan),
+  `outage_customer_inquiry_ack` (konfirmasi), `outage_customer_inquiry_followup`
+  (modem sudah dinyalakan?), `outage_customer_inquiry_closed` (normal kembali) —
+  teks dikelola admin di **Template WA Gateway** (grup "Gangguan"). Dikirim lewat
+  jalur yang sama dengan `outage_customer_notice` (`queueOutageCustomerNotice`,
+  KELAS URGENT: lewati jendela/plafon/slot batch; tetap patuh saklar/opt-out/
+  pemutus/sesi/template/Mode Uji).
+- **Pemicu individual:** insiden `scope=customer` terbuka+verified, pelanggan
+  `down` ≥ `inquiry_debounce_minutes` (15) dan masih down — `outage:customer-conversation`
+  (tiap menit, `withoutOverlapping`, idempoten). **Pemicu massal:** dari
+  `customerNotificationHook('no_work'|'no_answer')` → sampel ≤ `mass_inquiry_sample_size`
+  (10); ≥ `mass_power_threshold` (2) "listrik padam" → `cause=power_outage`,
+  berhenti menanya sisanya.
+- **Kelayakan/cooldown:** eksklusi 34/571/572/573 + `auto_notify_opt_out` + status
+  bukan `down`; cooldown 24 jam (`inquiry_cooldown_hours`). Idempoten per insiden+
+  pelanggan (mode uji tak buat percakapan → tanpa guard akan disimulasikan ulang
+  tiap tick).
+- **Parser:** angka 1-4; kata kunci (listrik/padam/mati lampu/pln → 1; sebentar
+  → 2; dimatikan/lama/hari ini → 3; tidak/ga/aman → 4); durasi ("2 jam"/"90 menit"
+  → sengaja, ETA = sekarang + durasi, maks 24 jam). ETA: 2 → +1 jam; 3 →
+  `intentional_long_until` (21:00) / +3 jam bila lewat.
+- **Follow-up** saat ETA tiba & masih down: "modem sudah dinyalakan? 1 sudah /
+  2 belum" → sudah: pantau 15 menit, masih down → tiket; belum: perpanjang
+  `followup_extend_minutes` (60) sekali, lalu masih down → tiket. **Timeout**
+  `inquiry_reply_timeout_minutes` (30) tanpa jawaban → tiket.
+- **Ralat jawaban (jawaban terbaru menang):** selama percakapan terbuka, jawaban
+  valid BERBEDA mengganti yang lama — ack diawali "Jawaban Anda kami perbarui:",
+  info grup "ℹ️ G#### · {nama}: jawaban diralat → …", ETA dibuat/dibatalkan;
+  ganti ke 4 → tiket; ralat DARI 4 ke 1/2/3 → tiket belum-diambil ditutup
+  (`cancelled`), sudah-AMBIL dibiarkan + info grup. Jawaban sama (`answer_signature`
+  identik) → tanpa balasan. **Pesan tak dikenali SETELAH menjawab** → diteruskan
+  ke alur japri lama (tanpa bantuan); **bantuan maks 2×** (`inquiry_max_help_resend`)
+  hanya SEBELUM menjawab valid. `awaiting_followup`: 1/2 = follow-up, 3/4 = ralat.
+- **Tiket minimal** (`outage_incidents.ticket_status` null/open/in_progress/done/
+  cancelled, `ticket_opened_at`/`ticket_assigned_user_id`/`ticket_assigned_label`/
+  `ticket_closed_at`): dibuka dari alur pelanggan (jawaban 4 / timeout / sudah-tapi-
+  down / belum lewat batas). `G#### AMBIL` → Ditangani + penanggung jawab; `G####
+  SELESAI` pada insiden bertiket → Selesai, **satu balasan gabungan** ("Diterima —
+  G#### (tiket) ditandai SELESAI oleh {nama}…"); masih down 10 menit setelah SELESAI
+  → dibuka lagi (pola still_down). Tab **"Tiket"** (filter + status + penanggung
+  jawab) + panel **"Percakapan Pelanggan"** di `/outage`; route `/outage/{code}`.
+- **`App\Support\Outage\OutageLink`** — link di pesan WA (tiket detail, peta alert)
+  wajib absolut dari `config('app.url')` (`route(..., absolute: false)` + prefiks),
+  **tidak** `route()` absolut biasa yang memakai host request webhook gateway
+  (`boss-nginx`) → sebelumnya tiket yang dibuat di jalur webhook ber-link
+  `http://boss-nginx/...`.
+- **Skema:** tabel `outage_customer_conversations` (tenant/incident/customer/
+  recipient_phone ternormalisasi/is_test/state/answer/`answer_signature`/eta_at/
+  asked_at/last_inbound_at/followup_sent_at/help_sent_count/ticket_triggered/
+  closed_reason); kolom tiket di `outage_incidents`; setting `inquiry_*` di
+  `outage_settings` (editor `/settings/outage`).
+- **Command:** `outage:customer-conversation` (pemicu+timer) + `outage:test-customer-inquiry`
+  (`--resolve`/`--cleanup`).
+- **Mode uji:** insiden nyata DISIMULASIKAN (`decision=simulated`, nol kirim/
+  percakapan); insiden TEST → kirim sungguhan ke nomor uji (maks 1 pertanyaan per
+  insiden, `OutageSendContext`).
+
 ## v0.10.4 — Outage Engine: Notif Gangguan ke Pelanggan (Satu Arah)
 
 Sub-versi keempat cluster v0.10.0 (Outage Engine). Insiden MASSAL yang dijawab **YA** teknisi di grup

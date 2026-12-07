@@ -7,6 +7,7 @@ use App\Enums\OutageStatus;
 use App\Models\CpeDevice;
 use App\Models\CustomerLinkState;
 use App\Models\OdpPort;
+use App\Models\OutageCustomerNotification;
 use App\Models\OutageIncident;
 use App\Models\OutageSelfcheckAction;
 use App\Services\Network\Outage\IncidentLocationService;
@@ -81,6 +82,7 @@ class OutageIndex extends Component
             'coverage' => [],
             'selectedIncident' => null,
             'selectedIncidentLocation' => null,
+            'customerNotices' => collect(),
         ];
 
         if ($this->tab === 'active' || $this->selectedIncidentId !== null) {
@@ -178,6 +180,14 @@ class OutageIndex extends Component
                     'label' => $loc->label($data['selectedIncident']),
                     'has_map' => $loc->mapPoints($data['selectedIncident']) !== [],
                 ];
+
+                // v0.10.4 — notif pelanggan per tahap (started/updated/resolved).
+                $data['customerNotices'] = OutageCustomerNotification::query()
+                    ->where('incident_id', $this->selectedIncidentId)
+                    ->with('customer:id,name')
+                    ->orderBy('id')
+                    ->get()
+                    ->groupBy('stage');
             }
         }
 

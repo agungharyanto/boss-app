@@ -19,6 +19,7 @@ use App\Models\User;
 use App\Models\WhatsappGroupRoute;
 use App\Models\WhatsappNotificationGroup;
 use App\Services\Network\Outage\IncidentLocationService;
+use App\Services\Network\Outage\OutageCustomerNotifier;
 use App\Services\Network\Outage\OutageGroupConversationService;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
@@ -67,7 +68,19 @@ class OutageGroupConversationServiceTest extends TestCase
         $gateway = Mockery::mock(WhatsappGatewayService::class);
         $gateway->shouldReceive('buildAndQueueForGroup')->andReturnNull()->byDefault();
 
-        return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter, new IncidentLocationService);
+        return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock());
+    }
+
+    /**
+     * Notifier pelanggan v0.10.4 di-mock no-op di test ini (fokusnya percakapan
+     * GRUP; notif pelanggan diuji terpisah di OutageCustomerNotifierTest).
+     */
+    private function notifierMock(): OutageCustomerNotifier
+    {
+        $m = Mockery::mock(OutageCustomerNotifier::class);
+        $m->shouldReceive('handle')->andReturn(['sent' => 0, 'simulated' => 0, 'skipped' => 0])->byDefault();
+
+        return $m;
     }
 
     /**
@@ -89,7 +102,7 @@ class OutageGroupConversationServiceTest extends TestCase
                 return null;
             });
 
-        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService);
+        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock());
     }
 
     private function incident(array $attrs = []): OutageIncident

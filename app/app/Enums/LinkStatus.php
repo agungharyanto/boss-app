@@ -38,7 +38,7 @@ enum LinkStatus: string
             self::Checking => 'Memeriksa',
             self::PppoeCheck => 'Verifikasi PPPoE',
             self::PppoeIssue => 'PPPoE Bermasalah',
-            self::SelfcheckManual => 'Perlu tindakan manual',
+            self::SelfcheckManual => 'PPPoE tidak terpantau (VLAN 9 hidup)',
             self::Down => 'Down',
             self::DownStale => 'Down lama',
             self::Suspect => 'Diduga Down',

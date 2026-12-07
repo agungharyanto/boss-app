@@ -32,6 +32,9 @@ class WhatsappMessageTemplateSeeder extends Seeder
      */
     private const LEGACY_PAYMENT_RECEIVED = 'Halo {customer_name}, pembayaran invoice {invoice_number} sebesar {total_amount} telah kami terima. Terima kasih atas kepercayaan Anda — {company_name}.';
 
+    /** v0.10.4 (perbaikan) — pembungkus lama outage_customer_notice (pra-teks-penuh). */
+    private const LEGACY_OUTAGE_NOTICE = '{outage_message}';
+
     public function run(): void
     {
         $defaults = [
@@ -85,6 +88,13 @@ class WhatsappMessageTemplateSeeder extends Seeder
             // lalu diisi ke {outage_message}. Admin boleh menambah header/footer
             // tetap di sekitar {outage_message} lewat UI Template WA.
             WhatsappEventType::OutageGroupAlert->value => '{outage_message}',
+            // v0.10.4 (perbaikan) — notif gangguan ke pelanggan: teks lengkap
+            // per tahap dikelola di halaman Template WA Gateway. Variabel
+            // disuplai OutageCustomerNotifier: {customer_name} {region} {eta}
+            // {company_name} {cs_number} (resolved tanpa {eta}).
+            WhatsappEventType::OutageCustomerNotice->value => 'Halo {customer_name}, kami informasikan sedang ada perbaikan jaringan di area {region}, sehingga internet Anda mungkin terputus sementara.'.PHP_EOL.'Perkiraan selesai: pukul {eta}.'.PHP_EOL.'Mohon maaf atas ketidaknyamanannya 🙏'.PHP_EOL.'— {company_name} | CS {cs_number}',
+            WhatsappEventType::OutageCustomerNoticeUpdated->value => 'Halo {customer_name}, perbaikan jaringan di area {region} masih berlangsung.'.PHP_EOL.'Perkiraan selesai kami perbarui menjadi pukul {eta}.'.PHP_EOL.'Terima kasih atas kesabarannya 🙏'.PHP_EOL.'— {company_name} | CS {cs_number}',
+            WhatsappEventType::OutageCustomerNoticeResolved->value => 'Halo {customer_name}, perbaikan jaringan di area {region} sudah selesai ✅ dan layanan kembali normal.'.PHP_EOL.'Bila internet masih bermasalah, coba matikan modem ±1 menit lalu nyalakan kembali, atau hubungi CS {cs_number}.'.PHP_EOL.'Terima kasih — {company_name}',
         ];
 
         Tenant::all()->each(function (Tenant $tenant) use ($defaults) {
@@ -144,5 +154,28 @@ class WhatsappMessageTemplateSeeder extends Seeder
             });
 
         $this->command?->info("payment_received: {$prUpdated} template diperbarui ke bawaan baru, {$prLeftEdited} dibiarkan (sudah diedit admin).");
+
+        // v0.10.4 (perbaikan) — outage_customer_notice dulu = pembungkus
+        // '{outage_message}' (teks disusun dari outage_settings). Kini teks
+        // penuh ada di template. Template tenant yang isinya PERSIS pembungkus
+        // lama (belum diedit admin) diperbarui ke teks started baru; selain itu
+        // dibiarkan. (Dua event baru _updated/_resolved sudah dibuat firstOrCreate.)
+        $newStarted = $defaults[WhatsappEventType::OutageCustomerNotice->value];
+        $ocUpdated = 0;
+        $ocLeft = 0;
+        WhatsappMessageTemplate::withoutGlobalScopes()
+            ->where('event_type', WhatsappEventType::OutageCustomerNotice->value)
+            ->whereNull('reseller_id')
+            ->get()
+            ->each(function (WhatsappMessageTemplate $tpl) use ($newStarted, &$ocUpdated, &$ocLeft) {
+                if ($tpl->content === self::LEGACY_OUTAGE_NOTICE) {
+                    $tpl->update(['content' => $newStarted]);
+                    $ocUpdated++;
+                } elseif ($tpl->content !== $newStarted) {
+                    $ocLeft++;
+                }
+            });
+
+        $this->command?->info("outage_customer_notice: {$ocUpdated} template diperbarui dari pembungkus lama, {$ocLeft} dibiarkan (sudah diedit admin).");
     }
 }

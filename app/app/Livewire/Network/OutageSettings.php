@@ -58,6 +58,15 @@ class OutageSettings extends Component
     /** Group id grup gangguan (whatsapp_notification_groups); null = belum dipilih. */
     public ?int $outage_group_id = null;
 
+    // v0.10.4 — notif gangguan ke pelanggan (satu arah).
+    public string $customer_notify_mode = 'uji';
+
+    public int $customer_notify_max_per_incident = 150;
+
+    public int $customer_notify_max_per_hour = 200;
+
+    public int $test_max_per_incident = 3;
+
     public function mount(): void
     {
         abort_unless(Auth::user()?->can('outage.manage'), 403);
@@ -83,6 +92,11 @@ class OutageSettings extends Component
         $this->group_pre_eta_reminder_minutes = $s->group_pre_eta_reminder_minutes;
         $this->group_max_messages_per_incident = $s->group_max_messages_per_incident;
         $this->group_max_messages_per_hour = $s->group_max_messages_per_hour;
+
+        $this->customer_notify_mode = $s->customer_notify_mode ?? 'uji';
+        $this->customer_notify_max_per_incident = (int) $s->customer_notify_max_per_incident;
+        $this->customer_notify_max_per_hour = (int) $s->customer_notify_max_per_hour;
+        $this->test_max_per_incident = (int) $s->test_max_per_incident;
 
         $route = WhatsappGroupRoute::query()
             ->where('tenant_id', Auth::user()->tenant_id)
@@ -130,6 +144,10 @@ class OutageSettings extends Component
             'outage_group_id' => 'nullable|integer',
             'retention_transition_days' => 'integer|min:1|max:3650',
             'retention_incident_days' => 'integer|min:1|max:3650',
+            'customer_notify_mode' => 'in:off,uji,aktif',
+            'customer_notify_max_per_incident' => 'integer|min:1|max:5000',
+            'customer_notify_max_per_hour' => 'integer|min:1|max:5000',
+            'test_max_per_incident' => 'integer|min:1|max:20',
         ]);
 
         $setting = OutageSetting::forTenant($tenantId);

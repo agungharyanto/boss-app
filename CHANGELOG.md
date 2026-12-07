@@ -3,6 +3,46 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.4 — Outage Engine: Notif Gangguan ke Pelanggan (Satu Arah)
+
+Sub-versi keempat cluster v0.10.0 (Outage Engine). Insiden MASSAL yang dijawab **YA** teknisi di grup
+memicu notifikasi SATU ARAH ke pelanggan terdampak: perbaikan dimulai, estimasi diperbarui, dan selesai.
+Teks dikelola admin di halaman **Template WA Gateway** (tab "Template Pesan", grup "Gangguan"). Diuji
+Agung lewat insiden TEST (kiriman hanya ke nomor uji) dan disetujui. Konfigurasi live tidak diubah
+(`customer_notify_mode` uji; Notifikasi Otomatis OFF; Mode Uji ON; selfcheck_mode simulasi; group_alert ON).
+
+- **3 event `WhatsappEventType` baru/dipakai, di luar `autoEvents`**: `outage_customer_notice`
+  (dimulai), `outage_customer_notice_updated` (estimasi diperbarui), `outage_customer_notice_resolved`
+  (selesai). Label "Gangguan — Perbaikan dimulai / Estimasi diperbarui / Perbaikan selesai";
+  `templateGroup()` = "Gangguan"; `templatePlaceholders()` per event. Teks dari template
+  (`WhatsappTemplateService::render`), bukan lagi pembungkus `{outage_message}`.
+- **Teks pindah ke Template WA Gateway**: 3 kolom teks tahap di-drop dari `outage_settings` (migrasi +
+  model + validasi + editor `/settings/outage` dibersihkan, diganti tautan ke Template WA Gateway).
+  Tab "Template Pesan" dikelompokkan per `templateGroup()` + daftar placeholder per kartu.
+- **`CustomerAutoSendGate` kelas urgent** (param `urgent`): 3 event ini hanya melewati cek jendela jam
+  (#5), plafon gabungan (#6), dan slot batch (#8.5 → tanpa delay). Cek lain TETAP: opt-out pelanggan,
+  saklar `customer_auto_notify_enabled`, template aktif, sesi connected, pemutus, **Mode Uji**. Urgent
+  **tidak boleh** melewati saklar/opt-out/pemutus/sesi/template/Mode Uji.
+- **`OutageSendContext`** (analog `InvoiceSendContext`, dijaga tes arsitektur): insiden TEST → kirim ke
+  nomor uji tenant, awalan caption "[UJI → {nama}]". `WhatsappGatewayService::queueOutageCustomerNotice`
+  (per-event + array variabel + context opsional).
+- **`OutageCustomerNotifier`** (isi `customerNotificationHook`): kelayakan down terverifikasi, eksklusi
+  (id 34/571/572/573 + opt_out), batas per-insiden & per-jam, dedup, `customer_notified_at`. `{eta}` =
+  "HH:MM" / "HH:MM besok" / "HH:MM, j M" (zona Asia/Jakarta, tanggal bila beda hari). `{company_name}`/
+  `{cs_number}` dari `CompanyProfileService`.
+- **Kunci vote grup**: perubahan vote (YA↔TIDAK) hanya **TIDAK** yang diblok SETELAH pelanggan diberi tahu
+  (`customer_notified_at` terisi) — mencegah pembatalan setelah pesan "dimulai" terkirim.
+- **`outage_settings` mode** `off`/`uji`/`aktif` + batas; tabel `outage_customer_notifications`; panel
+  "Notif Pelanggan" di `/outage`; label "PPPoE tidak terpantau (VLAN 9 hidup)".
+- **Fix `{region}`** (`IncidentLocationService`): `customerNoticeRegion()` prioritas
+  `olt_devices.region_name` → nama ODC/ODP → desa/kelurahan ringkas dari alamat → "lokasi Anda".
+  `areaFromAddress` diperbaiki — berhenti di kata kunci administratif (Kec/Kab/Kota/RT/RW/koma), tak lagi
+  memotong di tengah kata ("Kaliwungu Kec Kedungrea Cilacap Jawa Ten" → "Kaliwungu"). Label grup ikut
+  memakai perbaikan ini.
+- Template nonaktif → `CustomerAutoSendResult::SkippedTemplateInactive` (dicatat, insiden TEST tak
+  terkirim). Backlog: 3 isu Pint pra-ada (CustomerIndex, LegacyDeviceMatcherService,
+  CpeDeviceDatatableControllerTest); pesan grup teknisi masih disusun sistem (belum template).
+
 ## v0.10.3 — Outage Engine: WA Grup Teknisi 2-Arah + Lokasi Insiden + Allowlist Grup Gateway
 
 Sub-versi ketiga cluster v0.10.0 (Outage Engine). Insiden MASSAL memicu percakapan 2-arah di grup WhatsApp

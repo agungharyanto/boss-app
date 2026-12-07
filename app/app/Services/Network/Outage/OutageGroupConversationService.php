@@ -74,6 +74,7 @@ class OutageGroupConversationService
         private readonly WhatsappGroupGatewayClient $groupClient,
         private readonly WhatsappGroupRouter $router,
         private readonly IncidentLocationService $location,
+        private readonly OutageCustomerNotifier $customerNotifier,
     ) {}
 
     /**
@@ -303,6 +304,9 @@ class OutageGroupConversationService
             $this->sendText($incident, $group, "Gangguan {$incident->code} ({$this->location->label($incident)}) sudah pulih. Terima kasih. Percakapan ditutup.");
             $incident->forceFill(['group_state' => OutageGroupState::Resolved->value])->save();
             $this->logEvent($incident, 'system', 'group_recovered', 'Insiden pulih — pesan pulih dikirim, percakapan ditutup.');
+            // v0.10.4 — notif pelanggan tahap RESOLVED (ke yang sudah menerima
+            // started/updated). Notifier sendiri yang memutuskan kelayakan/mode.
+            $this->customerNotificationHook($incident, 'resolved');
             $count++;
         }
 
@@ -368,11 +372,13 @@ class OutageGroupConversationService
             return;
         }
 
-        // v0.10.4 — begitu notifikasi PELANGGAN dikirim, keputusan dikunci:
-        // perubahan vote tak boleh lagi membalik arah. customer_notified_at
-        // diisi v0.10.4; di v0.10.3 selalu null → perubahan bebas diterima.
-        if ($incident->customer_notified_at !== null) {
-            $this->logEvent($incident, 'technician', 'group_answer_locked', "Jawaban {$answer['action']} diabaikan (notifikasi pelanggan sudah dikirim — keputusan dikunci).", $identity);
+        // v0.10.4 — begitu notifikasi PELANGGAN diterbitkan (customer_notified_at
+        // terisi), arah tak boleh DIBALIK: TIDAK (no_technician_work) diblokir —
+        // kami sudah memberi tahu pelanggan bahwa perbaikan sedang berlangsung.
+        // BELUM (perpanjang ETA), YA (ganti ETA), dan SELESAI tetap DITERIMA —
+        // justru memicu notif 'updated'/'resolved' ke pelanggan.
+        if ($incident->customer_notified_at !== null && ($answer['action'] ?? null) === 'TIDAK') {
+            $this->logEvent($incident, 'technician', 'group_answer_locked', 'Jawaban TIDAK diabaikan (notifikasi perbaikan sudah dikirim ke pelanggan — arah tak bisa dibalik).', $identity);
 
             return;
         }
@@ -851,14 +857,16 @@ class OutageGroupConversationService
     }
 
     /**
-     * v0.10.4 — titik kait notifikasi PELANGGAN. SENGAJA no-op di v0.10.3
-     * (tidak mengirim apa pun ke pelanggan). Saat v0.10.4 benar-benar
-     * memberi tahu pelanggan, ia WAJIB mengisi $incident->customer_notified_at
-     * — penanda yang membuat handleGroupAnswer mengunci keputusan (perubahan
-     * vote setelahnya tidak lagi membalik arah; lihat conversationClosed()).
+     * v0.10.4 — titik kait notifikasi PELANGGAN, kini diisi OutageCustomerNotifier.
+     * Trigger 'working' → started, 'extended' → updated (+ started untuk yang
+     * menyusul); 'no_work'/'no_answer'/'still_down' = no-op (pertanyaan listrik
+     * + tiket v0.10.5). 'resolved' dipicu dari processRecoveries. Notifier yang
+     * mengisi $incident->customer_notified_at saat started pertama benar-benar
+     * diterbitkan — penanda yang mengunci PEMBALIKAN arah vote (lihat
+     * handleGroupAnswer: TIDAK diblok setelah pelanggan diberi tahu).
      */
     private function customerNotificationHook(OutageIncident $incident, string $trigger): void
     {
-        // no-op (v0.10.4). Jangan kirim WA ke pelanggan di sub-versi ini.
+        $this->customerNotifier->handle($incident, $trigger);
     }
 }

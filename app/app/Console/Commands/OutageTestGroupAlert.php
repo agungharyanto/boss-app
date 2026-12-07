@@ -5,9 +5,12 @@ namespace App\Console\Commands;
 use App\Enums\OutageGroupState;
 use App\Enums\OutageScopeType;
 use App\Enums\OutageStatus;
+use App\Models\Customer;
+use App\Models\CustomerLinkState;
 use App\Models\Odp;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentCounter;
+use App\Models\OutageIncidentCustomer;
 use App\Models\OutageIncidentEvent;
 use App\Services\Network\Outage\IncidentLocationService;
 use App\Services\Network\Outage\OutageGroupConversationService;
@@ -83,6 +86,17 @@ class OutageTestGroupAlert extends Command
             'body' => "Insiden TEST {$code} dibuka (uji alert grup, ditahan).",
         ]);
 
+        // v0.10.4 — lampirkan 1-3 pelanggan contoh (nama nyata untuk pratinjau
+        // notif pelanggan). Status "down" dianggap benar untuk insiden TEST
+        // saja; kiriman notif pelanggan TETAP hanya ke nomor uji, tak pernah ke
+        // nomor pelanggan contoh ini.
+        $sampleNames = $this->attachExampleCustomers($tenantId, $incident);
+        if ($sampleNames !== []) {
+            $this->line('Pelanggan contoh (notif pelanggan → nomor uji): '.implode(', ', $sampleNames));
+        } else {
+            $this->warn('Tidak ada pelanggan ber-subscription untuk contoh notif pelanggan — tahap notif pelanggan tak bisa diuji.');
+        }
+
         $this->info("Insiden TEST dibuat: {$code} (id={$incident->id}, held).");
         $this->line('Lokasi (label): '.$location->label($incident));
         if ($odpIds !== []) {
@@ -147,6 +161,45 @@ class OutageTestGroupAlert extends Command
             ->map(fn ($id) => (int) $id)
             ->values()
             ->all();
+    }
+
+    /**
+     * Lampirkan 1-3 pelanggan contoh (punya subscription, lewat
+     * customer_link_states) ke insiden TEST. Mengecualikan pelanggan dilindungi
+     * (34/571/572/573). Mengembalikan daftar nama untuk pratinjau.
+     *
+     * @return list<string>
+     */
+    private function attachExampleCustomers(int $tenantId, OutageIncident $incident): array
+    {
+        $protected = [34, 571, 572, 573];
+
+        $states = CustomerLinkState::query()
+            ->where('tenant_id', $tenantId)
+            ->whereNotIn('customer_id', $protected)
+            ->orderBy('customer_id')
+            ->limit(3)
+            ->get(['customer_id', 'subscription_id']);
+
+        $names = [];
+        foreach ($states as $state) {
+            $customer = Customer::withoutGlobalScopes()->find($state->customer_id);
+            if ($customer === null) {
+                continue;
+            }
+
+            OutageIncidentCustomer::firstOrCreate(
+                ['incident_id' => $incident->id, 'subscription_id' => $state->subscription_id],
+                ['customer_id' => $state->customer_id, 'down_at' => now()],
+            );
+            $names[] = $customer->name;
+        }
+
+        if ($names !== []) {
+            $incident->forceFill(['affected_count' => count($names)])->save();
+        }
+
+        return $names;
     }
 
     private function resolve(int $tenantId, OutageGroupConversationService $service): int

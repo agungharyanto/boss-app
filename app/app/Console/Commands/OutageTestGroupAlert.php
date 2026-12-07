@@ -249,6 +249,10 @@ class OutageTestGroupAlert extends Command
 
         $n = 0;
         foreach ($incidents as $incident) {
+            // v0.10.5 — vote "Tidak ada pekerjaan" bisa memicu pertanyaan sampel
+            // (percakapan + jejak notifikasi) → ikut dibersihkan.
+            DB::table('outage_customer_conversations')->where('incident_id', $incident->id)->delete();
+            DB::table('outage_customer_notifications')->where('incident_id', $incident->id)->delete();
             OutageIncidentEvent::where('incident_id', $incident->id)->delete();
             DB::table('outage_incident_customers')->where('incident_id', $incident->id)->delete();
             $incident->delete();

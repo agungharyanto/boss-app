@@ -10,6 +10,7 @@ use App\Models\Tenant;
 use App\Models\WhatsappIncomingMessage;
 use App\Models\WhatsappNotificationGroup;
 use App\Models\WhatsappSession;
+use App\Services\Network\Outage\OutageCustomerConversationService;
 use App\Services\Network\Outage\OutageGroupConversationService;
 use App\Support\WhatsappHmac;
 use Illuminate\Support\Carbon;
@@ -346,6 +347,14 @@ class WhatsappIncomingMessageService
      */
     private function routeToConversationOrFallback(string $phone, string $text, ?int $resellerId): void
     {
+        // v0.10.5 — PALING ATAS: bila nomor ini punya percakapan GANGGUAN
+        // terbuka (pertanyaan listrik/dimatikan), proses balasannya dan JANGAN
+        // jalankan alur japri lama (teknisi/WO/fallback). Service di-resolve
+        // lewat app() (modul Outage opsional, menghindari kopling konstruktor).
+        if (app(OutageCustomerConversationService::class)->handleInboundReply($phone, $text, $resellerId)) {
+            return;
+        }
+
         $current = $this->stateService->getCurrent($phone);
 
         if ($current !== null) {

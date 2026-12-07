@@ -53,6 +53,7 @@ class OutageCustomerConversation extends Model
         'is_test',
         'state',
         'answer',
+        'answer_signature',
         'eta_at',
         'asked_at',
         'last_inbound_at',

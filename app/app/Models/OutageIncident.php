@@ -79,6 +79,9 @@ class OutageIncident extends Model
 
     public const TICKET_DONE = 'done';
 
+    /** v0.10.5 (ralat) — tiket ditutup karena pelanggan meralat jawaban. */
+    public const TICKET_CANCELLED = 'cancelled';
+
     public function assignedUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'ticket_assigned_user_id');

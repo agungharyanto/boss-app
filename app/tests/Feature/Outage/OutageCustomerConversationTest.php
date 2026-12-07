@@ -278,4 +278,118 @@ class OutageCustomerConversationTest extends TestCase
         $incident->refresh();
         $this->assertSame(OutageIncident::TICKET_OPEN, $incident->ticket_status);
     }
+
+    // ── ralat jawaban (v0.10.5 perbaikan) ─────────────────────────────────
+
+    public function test_ralat_1_ke_2_membuat_eta_dan_ack_diperbarui(): void
+    {
+        $tenant = $this->tenant();
+        [,, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'power', 'answer_signature' => 'power']);
+
+        $handled = $this->service()->handleInboundReply(self::TEST_NUMBER, '2', null);
+
+        $this->assertTrue($handled);
+        $conv->refresh();
+        $this->assertSame('intentional', $conv->answer);
+        $this->assertSame('intentional:short', $conv->answer_signature);
+        $this->assertNotNull($conv->eta_at);
+        $ack = WhatsappMessageLog::where('event_type', WhatsappEventType::OutageCustomerInquiryAck->value)->latest('id')->first();
+        $this->assertStringContainsString('Jawaban Anda kami perbarui:', $ack->rendered_content);
+    }
+
+    public function test_ralat_2_ke_1_membatalkan_eta(): void
+    {
+        $tenant = $this->tenant();
+        [,, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'intentional', 'answer_signature' => 'intentional:short', 'eta_at' => now()->addHour()]);
+
+        $this->service()->handleInboundReply(self::TEST_NUMBER, '1', null);
+
+        $conv->refresh();
+        $this->assertSame('power', $conv->answer);
+        $this->assertNull($conv->eta_at);
+    }
+
+    public function test_ralat_1_ke_4_membuat_tiket(): void
+    {
+        $tenant = $this->tenant();
+        [, $incident, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'power', 'answer_signature' => 'power']);
+
+        $this->service()->handleInboundReply(self::TEST_NUMBER, '4', null);
+
+        $conv->refresh();
+        $incident->refresh();
+        $this->assertSame('none', $conv->answer);
+        $this->assertSame(OutageIncident::TICKET_OPEN, $incident->ticket_status);
+    }
+
+    public function test_ralat_4_ke_1_tiket_belum_diambil_dibatalkan(): void
+    {
+        $tenant = $this->tenant();
+        [, $incident, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'none', 'answer_signature' => 'none', 'ticket_triggered' => true]);
+        $incident->update(['ticket_status' => OutageIncident::TICKET_OPEN, 'ticket_opened_at' => now()]);
+
+        $this->service()->handleInboundReply(self::TEST_NUMBER, '1', null);
+
+        $incident->refresh();
+        $this->assertSame(OutageIncident::TICKET_CANCELLED, $incident->ticket_status);
+        $this->assertNotNull($incident->ticket_closed_at);
+    }
+
+    public function test_ralat_4_ke_1_tiket_sudah_diambil_dibiarkan(): void
+    {
+        $tenant = $this->tenant();
+        [, $incident, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'none', 'answer_signature' => 'none', 'ticket_triggered' => true]);
+        $incident->update(['ticket_status' => OutageIncident::TICKET_IN_PROGRESS, 'ticket_opened_at' => now(), 'ticket_assigned_label' => 'Teknisi A']);
+
+        $this->service()->handleInboundReply(self::TEST_NUMBER, '1', null);
+
+        $incident->refresh();
+        $this->assertSame(OutageIncident::TICKET_IN_PROGRESS, $incident->ticket_status); // dibiarkan
+    }
+
+    public function test_jawaban_sama_diulang_tanpa_balasan(): void
+    {
+        $tenant = $this->tenant();
+        [, $incident, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'power', 'answer_signature' => 'power']);
+
+        $this->service()->handleInboundReply(self::TEST_NUMBER, '1', null);
+
+        $this->assertSame(0, WhatsappMessageLog::where('event_type', WhatsappEventType::OutageCustomerInquiryAck->value)->count());
+        $this->assertDatabaseHas('outage_incident_events', ['incident_id' => $incident->id, 'kind' => 'customer_inquiry_repeat']);
+    }
+
+    public function test_pesan_tak_dikenali_setelah_menjawab_diteruskan_ke_alur_lama(): void
+    {
+        $tenant = $this->tenant();
+        [, $incident, $conv] = $this->buildConversation($tenant, 'answered_waiting', ['answer' => 'power', 'answer_signature' => 'power']);
+
+        $handled = $this->service()->handleInboundReply(self::TEST_NUMBER, 'halo mas', null);
+
+        $this->assertFalse($handled); // diteruskan ke cabang berikut routeToConversationOrFallback
+        $this->assertSame(0, WhatsappMessageLog::count()); // tanpa pesan bantuan/ack
+        $this->assertDatabaseHas('outage_incident_events', ['incident_id' => $incident->id, 'kind' => 'customer_inquiry_passthrough']);
+    }
+
+    public function test_awaiting_followup_angka_3_dianggap_ralat(): void
+    {
+        $tenant = $this->tenant();
+        [,, $conv] = $this->buildConversation($tenant, 'awaiting_followup', ['answer' => 'intentional', 'answer_signature' => 'intentional:short', 'followup_sent_at' => now()]);
+
+        $this->service()->handleInboundReply(self::TEST_NUMBER, '3', null);
+
+        $conv->refresh();
+        $this->assertSame('intentional', $conv->answer);
+        $this->assertSame('intentional:long', $conv->answer_signature);
+        $this->assertSame('answered_waiting', $conv->state);
+    }
+
+    public function test_awaiting_followup_tak_dikenali_diteruskan(): void
+    {
+        $tenant = $this->tenant();
+        $this->buildConversation($tenant, 'awaiting_followup', ['answer' => 'intentional', 'answer_signature' => 'intentional:short', 'followup_sent_at' => now()]);
+
+        $handled = $this->service()->handleInboundReply(self::TEST_NUMBER, 'terima kasih', null);
+
+        $this->assertFalse($handled);
+    }
 }

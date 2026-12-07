@@ -72,52 +72,74 @@ class OutageCustomerConversationService
             return true; // percakapan rusak — tetap "ditangani" (jangan fallback)
         }
 
-        if ($conv->state === OutageCustomerConversation::STATE_AWAITING_FOLLOWUP) {
-            $this->handleFollowupReply($conv, $customer, $incident, $text);
-
-            return true;
-        }
-
+        // STATE asked = BELUM pernah menjawab valid.
         if ($conv->state === OutageCustomerConversation::STATE_ASKED) {
-            $this->handleInquiryReply($conv, $customer, $incident, $text);
+            $parsed = self::parseInquiryReply($text);
+            if ($parsed === null) {
+                // Pesan bantuan HANYA untuk yang belum pernah menjawab valid.
+                $this->resendHelp($conv, $customer, $incident, WhatsappEventType::OutageCustomerInquiry, 'Mohon balas dengan angka 1–4.'."\n");
+
+                return true;
+            }
+            $this->applyAnswer($conv, $customer, $incident, $parsed, isRalat: false);
 
             return true;
         }
 
-        // answered_waiting (power/none/intentional menunggu ETA) → catat saja.
-        $this->logEvent($incident, 'customer', 'customer_inquiry_reply', 'Balasan pelanggan diterima (percakapan sudah menunggu): '.$this->mask($text));
+        // STATE awaiting_followup = SUDAH menjawab valid (intentional).
+        if ($conv->state === OutageCustomerConversation::STATE_AWAITING_FOLLOWUP) {
+            // 1/sudah & 2/belum = jawaban follow-up (modem dinyalakan?).
+            $reply = self::parseFollowupReply($text);
+            if ($reply !== null) {
+                $this->handleFollowup($conv, $customer, $incident, $reply);
+
+                return true;
+            }
+            // 3/4/kata kunci/durasi = ralat jawaban awal (c).
+            $parsed = self::parseInquiryReply($text);
+            if ($parsed !== null) {
+                $this->handleReplyWhileAnswered($conv, $customer, $incident, $parsed);
+
+                return true;
+            }
+            // Tak dikenali + sudah menjawab → teruskan ke alur japri lama (b).
+            $this->logEvent($incident, 'customer', 'customer_inquiry_passthrough', 'Pesan tak dikenali setelah menjawab (follow-up) — diteruskan ke alur biasa: '.$this->mask($text));
+
+            return false;
+        }
+
+        // STATE answered_waiting = SUDAH menjawab valid.
+        $parsed = self::parseInquiryReply($text);
+        if ($parsed === null) {
+            // (b) Tak dikenali setelah menjawab → TANPA pesan bantuan; diteruskan
+            // ke alur japri lama (seolah tak ada percakapan outage).
+            $this->logEvent($incident, 'customer', 'customer_inquiry_passthrough', 'Pesan tak dikenali setelah menjawab — diteruskan ke alur biasa: '.$this->mask($text));
+
+            return false;
+        }
+        $this->handleReplyWhileAnswered($conv, $customer, $incident, $parsed);
 
         return true;
     }
 
-    private function handleInquiryReply(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, string $text): void
+    /**
+     * Balasan valid saat pelanggan SUDAH menjawab: sama → tanpa balasan;
+     * berbeda → RALAT (jawaban terbaru menang).
+     */
+    private function handleReplyWhileAnswered(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, array $parsed): void
     {
-        $parsed = self::parseInquiryReply($text);
-
-        if ($parsed === null) {
-            $this->resendHelp($conv, $customer, $incident, WhatsappEventType::OutageCustomerInquiry, 'Mohon balas dengan angka 1–4.'."\n");
+        $newSig = $this->answerSignature($parsed);
+        if ($newSig === $conv->answer_signature) {
+            $this->logEvent($incident, 'customer', 'customer_inquiry_repeat', 'Jawaban sama diulang — tanpa balasan.');
 
             return;
         }
 
-        match ($parsed['answer']) {
-            OutageCustomerConversation::ANSWER_POWER => $this->applyPower($conv, $customer, $incident),
-            OutageCustomerConversation::ANSWER_INTENTIONAL => $this->applyIntentional($conv, $customer, $incident, $parsed),
-            OutageCustomerConversation::ANSWER_NONE => $this->applyNone($conv, $customer, $incident),
-            default => null,
-        };
+        $this->applyAnswer($conv, $customer, $incident, $parsed, isRalat: true);
     }
 
-    private function handleFollowupReply(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, string $text): void
+    private function handleFollowup(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, string $reply): void
     {
-        $reply = self::parseFollowupReply($text);
-
-        if ($reply === null) {
-            $this->resendHelp($conv, $customer, $incident, WhatsappEventType::OutageCustomerInquiryFollowup, 'Mohon balas: 1 = sudah, 2 = belum.'."\n");
-
-            return;
-        }
-
         if ($reply === 'sudah') {
             // Pantau 15 menit; masih down → tiket (lihat tick).
             $recheck = (int) OutageSetting::forTenant($incident->tenant_id)->inquiry_debounce_minutes;
@@ -146,47 +168,78 @@ class OutageCustomerConversationService
 
     // ---- aksi per jawaban ------------------------------------------------
 
-    private function applyPower(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident): void
+    /**
+     * Terapkan jawaban pelanggan (pertama ATAU ralat). isRalat=true → awalan
+     * "Jawaban Anda kami perbarui:" + info grup "jawaban diralat → …" + (bila
+     * ralat DARI 'tidak tahu' ke 1/2/3) batalkan tiket yang belum diambil.
+     *
+     * @param  array{answer: string, intent?: string, eta_minutes?: int}  $parsed
+     */
+    private function applyAnswer(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, array $parsed, bool $isRalat): void
     {
-        $conv->forceFill([
-            'state' => OutageCustomerConversation::STATE_ANSWERED_WAITING,
-            'answer' => OutageCustomerConversation::ANSWER_POWER,
-        ])->save();
+        $answer = $parsed['answer'];
+        $sig = $this->answerSignature($parsed);
+        $previous = $conv->answer;
+        $prefix = $isRalat ? 'Jawaban Anda kami perbarui:'."\n" : '';
 
-        $this->sendAck($conv, $customer, $incident, 'listrik padam', 'Internet akan tersambung kembali otomatis setelah listrik menyala. Bila tidak, silakan hubungi CS kami.');
-        $this->postGroupInfo($incident, $customer, 'listrik padam');
-        $this->logEvent($incident, 'customer', 'customer_inquiry_answer', 'Jawaban pelanggan #'.$customer->id.': listrik padam.');
+        // Ralat DARI "tidak tahu" (none) KE 1/2/3 → tiket belum diambil ditutup
+        // "dibatalkan"; sudah diambil → dibiarkan + info grup (di ticket service).
+        if ($isRalat && $previous === OutageCustomerConversation::ANSWER_NONE && $answer !== OutageCustomerConversation::ANSWER_NONE) {
+            $this->tickets->cancelUntaken($incident, 'pelanggan meralat');
+        }
 
-        $this->maybeMarkPowerOutage($incident);
+        if ($answer === OutageCustomerConversation::ANSWER_POWER) {
+            $conv->forceFill([
+                'state' => OutageCustomerConversation::STATE_ANSWERED_WAITING,
+                'answer' => OutageCustomerConversation::ANSWER_POWER,
+                'answer_signature' => $sig,
+                'eta_at' => null,
+                'followup_sent_at' => null,
+            ])->save();
+            $this->sendAck($conv, $customer, $incident, 'listrik padam', 'Internet akan tersambung kembali otomatis setelah listrik menyala. Bila tidak, silakan hubungi CS kami.', $prefix);
+            $what = 'listrik padam';
+            $this->maybeMarkPowerOutage($incident);
+        } elseif ($answer === OutageCustomerConversation::ANSWER_INTENTIONAL) {
+            $eta = $this->computeIntentionalEta($incident, $parsed);
+            $conv->forceFill([
+                'state' => OutageCustomerConversation::STATE_ANSWERED_WAITING,
+                'answer' => OutageCustomerConversation::ANSWER_INTENTIONAL,
+                'answer_signature' => $sig,
+                'eta_at' => $eta,
+                'followup_sent_at' => null,
+            ])->save();
+            $this->sendAck($conv, $customer, $incident, 'modem sengaja dimatikan', 'Kami akan memeriksa kembali sekitar pukul '.$this->formatClock($eta).'.', $prefix);
+            $what = 'sengaja dimatikan s/d '.$this->formatClock($eta);
+        } else { // none
+            $conv->forceFill([
+                'state' => OutageCustomerConversation::STATE_ANSWERED_WAITING,
+                'answer' => OutageCustomerConversation::ANSWER_NONE,
+                'answer_signature' => $sig,
+                'eta_at' => null,
+                'ticket_triggered' => true,
+                'followup_sent_at' => null,
+            ])->save();
+            $this->tickets->open($incident, 'pelanggan tidak tahu penyebab', $customer->name); // idempoten
+            $this->sendAck($conv, $customer, $incident, 'tidak ada apa-apa', 'Laporan gangguan Anda sudah kami teruskan ke teknisi (kode '.$incident->code.'). Kami akan segera menanganinya.', $prefix);
+            $what = 'tidak ada apa-apa → tiket dibuat';
+        }
+
+        $this->postGroupInfo($incident, $customer, $isRalat ? 'jawaban diralat → '.$what : $what);
+        $this->logEvent($incident, 'customer', 'customer_inquiry_answer', ($isRalat ? 'RALAT ' : '').'Jawaban pelanggan #'.$customer->id.': '.$what.'.');
     }
 
-    private function applyIntentional(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, array $parsed): void
+    /** power | none | intentional:short|long | intentional:duration:N */
+    private function answerSignature(array $parsed): string
     {
-        $eta = $this->computeIntentionalEta($incident, $parsed);
+        if (($parsed['answer'] ?? null) === OutageCustomerConversation::ANSWER_INTENTIONAL) {
+            $intent = $parsed['intent'] ?? 'short';
 
-        $conv->forceFill([
-            'state' => OutageCustomerConversation::STATE_ANSWERED_WAITING,
-            'answer' => OutageCustomerConversation::ANSWER_INTENTIONAL,
-            'eta_at' => $eta,
-        ])->save();
+            return $intent === 'duration'
+                ? 'intentional:duration:'.((int) ($parsed['eta_minutes'] ?? 60))
+                : 'intentional:'.$intent;
+        }
 
-        $this->sendAck($conv, $customer, $incident, 'modem sengaja dimatikan', 'Kami akan memeriksa kembali sekitar pukul '.$this->formatClock($eta).'.');
-        $this->postGroupInfo($incident, $customer, 'sengaja dimatikan s/d '.$this->formatClock($eta));
-        $this->logEvent($incident, 'customer', 'customer_inquiry_answer', 'Jawaban pelanggan #'.$customer->id.': modem sengaja dimatikan (ETA '.$this->formatClock($eta).').');
-    }
-
-    private function applyNone(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident): void
-    {
-        $conv->forceFill([
-            'state' => OutageCustomerConversation::STATE_ANSWERED_WAITING,
-            'answer' => OutageCustomerConversation::ANSWER_NONE,
-            'ticket_triggered' => true,
-        ])->save();
-
-        $this->tickets->open($incident, 'pelanggan tidak tahu penyebab', $customer->name);
-        $this->sendAck($conv, $customer, $incident, 'tidak ada apa-apa', 'Laporan gangguan Anda sudah kami teruskan ke teknisi (kode '.$incident->code.'). Kami akan segera menanganinya.');
-        $this->postGroupInfo($incident, $customer, 'tidak ada apa-apa → tiket dibuat');
-        $this->logEvent($incident, 'customer', 'customer_inquiry_answer', 'Jawaban pelanggan #'.$customer->id.': tidak tahu → tiket.');
+        return (string) ($parsed['answer'] ?? '');
     }
 
     private function resendHelp(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, WhatsappEventType $event, string $prefix): void
@@ -350,7 +403,7 @@ class OutageCustomerConversationService
 
     // ---- helpers ---------------------------------------------------------
 
-    private function sendAck(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, string $jawaban, string $tindakLanjut): void
+    private function sendAck(OutageCustomerConversation $conv, Customer $customer, OutageIncident $incident, string $jawaban, string $tindakLanjut, string $prefix = ''): void
     {
         $vars = [
             'customer_name' => $customer->name,
@@ -358,7 +411,7 @@ class OutageCustomerConversationService
             'tindak_lanjut' => $tindakLanjut,
         ] + $this->inquiry->companyVars($incident->tenant_id, $customer->reseller_id);
 
-        $this->inquiry->sendForConversation($conv, $customer, WhatsappEventType::OutageCustomerInquiryAck, $vars);
+        $this->inquiry->sendForConversation($conv, $customer, WhatsappEventType::OutageCustomerInquiryAck, $vars, $prefix);
         $this->recordStage($incident, $customer->id, OutageCustomerNotification::STAGE_ACK, $conv->is_test);
     }
 

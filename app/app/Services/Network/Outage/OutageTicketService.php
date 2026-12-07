@@ -96,6 +96,36 @@ class OutageTicketService
         return in_array($incident->ticket_status, [OutageIncident::TICKET_OPEN, OutageIncident::TICKET_IN_PROGRESS], true);
     }
 
+    /**
+     * v0.10.5 (ralat) — pelanggan meralat jawaban dari "tidak tahu" ke 1/2/3.
+     * Tiket yang BELUM diambil teknisi (open) → ditutup "dibatalkan"; yang sudah
+     * diambil (in_progress) → DIBIARKAN + info grup minta konfirmasi.
+     *
+     * @return string 'cancelled' | 'kept_taken' | 'none'
+     */
+    public function cancelUntaken(OutageIncident $incident, string $reason): string
+    {
+        if ($incident->ticket_status === OutageIncident::TICKET_OPEN) {
+            $incident->forceFill([
+                'ticket_status' => OutageIncident::TICKET_CANCELLED,
+                'ticket_closed_at' => now(),
+            ])->save();
+            $this->logEvent($incident, 'system', 'ticket_cancelled', "Tiket {$incident->code} dibatalkan — {$reason}.");
+            $this->sendGroup($incident, "Tiket {$incident->code} dibatalkan — {$reason}.");
+
+            return 'cancelled';
+        }
+
+        if ($incident->ticket_status === OutageIncident::TICKET_IN_PROGRESS) {
+            $this->logEvent($incident, 'system', 'ticket_ralat_kept', "Pelanggan meralat ({$reason}) tapi tiket {$incident->code} sudah diambil — dibiarkan, minta konfirmasi.");
+            $this->sendGroup($incident, "⚠️ Pelanggan meralat jawaban ({$reason}) untuk {$incident->code}, tapi tiket sudah diambil ".($incident->ticket_assigned_label ? $incident->ticket_assigned_label : '').' — mohon konfirmasi lapangan.');
+
+            return 'kept_taken';
+        }
+
+        return 'none';
+    }
+
     private function sendGroup(OutageIncident $incident, string $text): void
     {
         $group = $this->router->resolveStrict($incident->tenant_id, WhatsappEventType::OutageGroupAlert->value);

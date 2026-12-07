@@ -7,6 +7,7 @@ use App\Models\OutageIncident;
 use App\Models\OutageIncidentEvent;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupRouter;
+use App\Support\Outage\OutageLink;
 
 /**
  * v0.10.5 — tiket gangguan minimal (Terbuka → Ditangani → Selesai) pada
@@ -43,7 +44,7 @@ class OutageTicketService
         $this->logEvent($incident, 'system', 'ticket_opened', "Tiket {$incident->code} dibuka — {$reason}.");
 
         $who = $customerName !== null && $customerName !== '' ? $customerName : $this->location->label($incident);
-        $link = route('web.outage.show', ['code' => $incident->code]);
+        $link = OutageLink::detail($incident->code);
         $msg = "🎫 Tiket {$incident->code} · {$this->location->label($incident)} · {$who} — {$reason}."
             ."\nAmbil: {$incident->code} AMBIL."
             ."\nDetail: {$link}";
@@ -64,8 +65,12 @@ class OutageTicketService
         $this->sendGroup($incident, "Diterima — tiket {$incident->code} ditangani oleh {$label}.");
     }
 
-    /** G#### SELESAI pada insiden bertiket → Selesai. */
-    public function markDone(OutageIncident $incident, array $identity): void
+    /**
+     * G#### SELESAI pada insiden bertiket → Selesai. $announce=false saat
+     * dipanggil dari alur SELESAI grup yang sudah mengirim SATU balasan gabungan
+     * sendiri (hindari balasan ganda) — hanya perbarui status + catat event.
+     */
+    public function markDone(OutageIncident $incident, array $identity, bool $announce = true): void
     {
         $incident->forceFill([
             'ticket_status' => OutageIncident::TICKET_DONE,
@@ -74,7 +79,9 @@ class OutageTicketService
 
         $label = $this->who($identity);
         $this->logEvent($incident, 'technician', 'ticket_done', "Tiket {$incident->code} ditandai selesai oleh {$label}.", $identity);
-        $this->sendGroup($incident, "Diterima — tiket {$incident->code} ditandai SELESAI oleh {$label}. Kami pantau pemulihannya.");
+        if ($announce) {
+            $this->sendGroup($incident, "Diterima — tiket {$incident->code} ditandai SELESAI oleh {$label}. Kami pantau pemulihannya.");
+        }
     }
 
     /** Tiket yang sudah done tapi pelanggan masih down → dibuka lagi + peringatan. */
@@ -86,7 +93,7 @@ class OutageTicketService
         ])->save();
 
         $this->logEvent($incident, 'system', 'ticket_reopened', "Tiket {$incident->code} dibuka lagi — {$reason}.");
-        $link = route('web.outage.show', ['code' => $incident->code]);
+        $link = OutageLink::detail($incident->code);
         $this->sendGroup($incident, "⚠️ Tiket {$incident->code} dibuka lagi — {$reason}. Ambil: {$incident->code} AMBIL. Detail: {$link}");
     }
 

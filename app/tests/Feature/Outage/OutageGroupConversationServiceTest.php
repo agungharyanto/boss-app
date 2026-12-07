@@ -584,4 +584,56 @@ class OutageGroupConversationServiceTest extends TestCase
         $incident->refresh();
         $this->assertNull($incident->ticket_status);
     }
+
+    // Service capturing + ticket service NYATA (untuk hitung pesan grup SELESAI).
+    private function serviceCapturingRealTicket(array &$sent): OutageGroupConversationService
+    {
+        $gateway = Mockery::mock(WhatsappGatewayService::class);
+        $gateway->shouldReceive('buildAndQueueForGroup')
+            ->andReturnUsing(function ($event, $tenantId, $jid, $vars, $sessionKey = 'direct') use (&$sent) {
+                $sent[] = $vars['outage_message'] ?? '';
+
+                return null;
+            });
+        $client = Mockery::mock(WhatsappGroupGatewayClient::class);
+        $client->shouldReceive('sendPoll')->andReturn('POLL-1')->byDefault();
+        $ticket = new OutageTicketService($gateway, new WhatsappGroupRouter, new IncidentLocationService);
+
+        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock(), $this->inquiryMock(), $ticket);
+    }
+
+    public function test_selesai_bertiket_satu_balasan_grup(): void
+    {
+        $incident = $this->incident([
+            'code' => 'G0103',
+            'scope_type' => OutageScopeType::Customer->value,
+            'group_state' => OutageGroupState::Working->value,
+            'ticket_status' => OutageIncident::TICKET_IN_PROGRESS,
+            'ticket_opened_at' => now(),
+        ]);
+
+        $sent = [];
+        $this->serviceCapturingRealTicket($sent)->handleGroupAnswer($this->group, 'G0103 SELESAI', [], [], ['phone' => '081234567890', 'push_name' => 'Teknisi A'], null, null);
+
+        $this->assertCount(1, $sent); // TEPAT satu balasan (bukan dua)
+        $this->assertStringContainsString('ditandai SELESAI', $sent[0]);
+        $incident->refresh();
+        $this->assertSame(OutageIncident::TICKET_DONE, $incident->ticket_status);
+    }
+
+    public function test_selesai_tanpa_tiket_satu_balasan_grup(): void
+    {
+        $incident = $this->incident([
+            'code' => 'G0104',
+            'group_state' => OutageGroupState::Working->value,
+        ]);
+
+        $sent = [];
+        $this->serviceCapturingRealTicket($sent)->handleGroupAnswer($this->group, 'G0104 SELESAI', [], [], ['phone' => '081234567890'], null, null);
+
+        $this->assertCount(1, $sent);
+        $this->assertStringContainsString('dilaporkan SELESAI', $sent[0]);
+        $incident->refresh();
+        $this->assertNull($incident->ticket_status);
+    }
 }

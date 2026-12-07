@@ -16,6 +16,7 @@ use App\Models\WhatsappNotificationGroup;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
 use App\Services\Whatsapp\WhatsappGroupRouter;
+use App\Support\Outage\OutageLink;
 use App\Support\WhatsappPhone;
 
 /**
@@ -530,18 +531,25 @@ class OutageGroupConversationService
             'reminder_sent_at' => now(), // penanda waktu SELESAI untuk cek "masih down" 10 menit
         ])->save();
 
-        $msg = $changed
-            ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} dilaporkan SELESAI. Kami pantau pemulihannya."
-            : "Diterima — {$incident->code} dilaporkan SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        // v0.10.5 — SATU balasan per perintah. Bila insiden bertiket, SELESAI
+        // juga menutup tiket (Terbuka/Ditangani → Selesai) TAPI markDone tak
+        // mengirim balasannya sendiri (announce:false) — satu pesan gabungan
+        // di bawah. Pemantauan "masih down 10 menit → buka lagi" di
+        // OutageCustomerConversationService::tick (reopenStuckTickets).
+        $hasTicket = $this->tickets->hasActiveTicket($incident);
+        if ($hasTicket) {
+            $this->tickets->markDone($incident, $identity, announce: false);
+            $msg = $changed
+                ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} (tiket) ditandai SELESAI. Kami pantau pemulihannya."
+                : "Diterima — {$incident->code} (tiket) ditandai SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        } else {
+            $msg = $changed
+                ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} dilaporkan SELESAI. Kami pantau pemulihannya."
+                : "Diterima — {$incident->code} dilaporkan SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        }
+
         $this->sendText($incident, $group, $msg);
         $this->logEvent($incident, 'technician', 'group_answer_selesai', ($changed ? 'UBAH→' : '').'SELESAI dilaporkan.', $identity);
-
-        // v0.10.5 — bila insiden ini bertiket aktif, SELESAI juga menutup tiket
-        // (Ditangani/Terbuka → Selesai). Pemantauan "masih down 10 menit → buka
-        // lagi" dilakukan OutageCustomerConversationService::tick (reopenStuckTickets).
-        if ($this->tickets->hasActiveTicket($incident)) {
-            $this->tickets->markDone($incident, $identity);
-        }
     }
 
     private function applyBelum(OutageIncident $incident, WhatsappNotificationGroup $group, ?int $eta, array $identity, bool $changed = false): void
@@ -812,7 +820,7 @@ class OutageGroupConversationService
             $lines[] = "📍 {$link['code']}: {$link['url']}";
         }
 
-        $lines[] = '🗺 Peta: '.route('web.outage.map', ['code' => $incident->code]).' (butuh login)';
+        $lines[] = '🗺 Peta: '.OutageLink::map($incident->code).' (butuh login)';
 
         $lines[] = '';
         $lines[] = 'Jawab lewat poll di atas, atau ketik:';

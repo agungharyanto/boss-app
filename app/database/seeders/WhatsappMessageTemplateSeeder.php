@@ -95,6 +95,12 @@ class WhatsappMessageTemplateSeeder extends Seeder
             WhatsappEventType::OutageCustomerNotice->value => 'Halo {customer_name}, kami informasikan sedang ada perbaikan jaringan di area {region}, sehingga internet Anda mungkin terputus sementara.'.PHP_EOL.'Perkiraan selesai: pukul {eta}.'.PHP_EOL.'Mohon maaf atas ketidaknyamanannya 🙏'.PHP_EOL.'— {company_name} | CS {cs_number}',
             WhatsappEventType::OutageCustomerNoticeUpdated->value => 'Halo {customer_name}, perbaikan jaringan di area {region} masih berlangsung.'.PHP_EOL.'Perkiraan selesai kami perbarui menjadi pukul {eta}.'.PHP_EOL.'Terima kasih atas kesabarannya 🙏'.PHP_EOL.'— {company_name} | CS {cs_number}',
             WhatsappEventType::OutageCustomerNoticeResolved->value => 'Halo {customer_name}, perbaikan jaringan di area {region} sudah selesai ✅ dan layanan kembali normal.'.PHP_EOL.'Bila internet masih bermasalah, coba matikan modem ±1 menit lalu nyalakan kembali, atau hubungi CS {cs_number}.'.PHP_EOL.'Terima kasih — {company_name}',
+            // v0.10.5 — pertanyaan dua arah ke pelanggan (balas angka 1-4).
+            // {jawaban}/{tindak_lanjut} disusun OutageCustomerConversationService.
+            WhatsappEventType::OutageCustomerInquiry->value => 'Halo {customer_name}, kami mendeteksi internet Anda terputus sejak pukul {down_at}.'.PHP_EOL.'Boleh kami tahu kondisinya? Balas dengan angka:'.PHP_EOL.'1 = Listrik padam'.PHP_EOL.'2 = Modem sengaja dimatikan sebentar (±1 jam)'.PHP_EOL.'3 = Modem dimatikan lebih lama (sampai hari ini)'.PHP_EOL.'4 = Tidak ada apa-apa / tidak tahu'.PHP_EOL.'— {company_name} | CS {cs_number}',
+            WhatsappEventType::OutageCustomerInquiryAck->value => 'Terima kasih {customer_name}, jawaban Anda kami catat: {jawaban}.'.PHP_EOL.'{tindak_lanjut}'.PHP_EOL.'— {company_name} | CS {cs_number}',
+            WhatsappEventType::OutageCustomerInquiryFollowup->value => 'Halo {customer_name}, internet Anda masih terpantau terputus. Apakah modem sudah dinyalakan kembali?'.PHP_EOL.'Balas: 1 = sudah, 2 = belum'.PHP_EOL.'— {company_name}',
+            WhatsappEventType::OutageCustomerInquiryClosed->value => 'Halo {customer_name}, koneksi internet Anda sudah terpantau normal kembali ✅. Terima kasih atas informasinya.'.PHP_EOL.'— {company_name} | CS {cs_number}',
         ];
 
         Tenant::all()->each(function (Tenant $tenant) use ($defaults) {

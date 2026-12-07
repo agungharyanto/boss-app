@@ -41,6 +41,11 @@ class OutageIncident extends Model
         'customer_notified_at',
         'reminder_sent_at',
         'group_messages_sent',
+        'ticket_status',
+        'ticket_opened_at',
+        'ticket_assigned_user_id',
+        'ticket_assigned_label',
+        'ticket_closed_at',
     ];
 
     protected function casts(): array
@@ -62,7 +67,29 @@ class OutageIncident extends Model
             'customer_notified_at' => 'datetime',
             'reminder_sent_at' => 'datetime',
             'group_messages_sent' => 'integer',
+            'ticket_opened_at' => 'datetime',
+            'ticket_closed_at' => 'datetime',
         ];
+    }
+
+    /** v0.10.5 — ticket_status: null|open|in_progress|done. */
+    public const TICKET_OPEN = 'open';
+
+    public const TICKET_IN_PROGRESS = 'in_progress';
+
+    public const TICKET_DONE = 'done';
+
+    /** v0.10.5 (ralat) — tiket ditutup karena pelanggan meralat jawaban. */
+    public const TICKET_CANCELLED = 'cancelled';
+
+    public function assignedUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'ticket_assigned_user_id');
+    }
+
+    public function conversations(): HasMany
+    {
+        return $this->hasMany(OutageCustomerConversation::class, 'incident_id');
     }
 
     public function customers(): HasMany

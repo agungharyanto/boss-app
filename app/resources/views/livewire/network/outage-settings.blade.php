@@ -178,6 +178,60 @@
             </div>
         </div>
 
+        {{-- v0.10.5 — Pertanyaan dua arah + tiket --}}
+        <div class="rounded-lg border border-gray-200 bg-white p-4 space-y-3">
+            <h2 class="font-semibold">Pertanyaan Dua Arah ke Pelanggan + Tiket</h2>
+            <p class="text-xs text-gray-500">Teks pertanyaan (balas 1–4), konfirmasi, tanya ulang, dan pesan pulih diatur di
+                <a href="{{ route('web.whatsapp-gateway.index') }}" class="text-primary hover:underline font-medium">Template WA Gateway</a> (grup "Gangguan"). Mode & batas mengikuti "Notifikasi Gangguan ke Pelanggan" di atas (uji → insiden nyata hanya disimulasikan; insiden TEST ke nomor uji).</p>
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <div>
+                    <label class="block text-sm font-medium mb-1">Debounce individual (menit)</label>
+                    <input type="number" wire:model="inquiry_debounce_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('inquiry_debounce_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Timeout tanpa jawaban → tiket (menit)</label>
+                    <input type="number" wire:model="inquiry_reply_timeout_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('inquiry_reply_timeout_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Ukuran sampel insiden massal</label>
+                    <input type="number" wire:model="mass_inquiry_sample_size" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('mass_inquiry_sample_size')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Ambang "listrik padam" → power_outage</label>
+                    <input type="number" wire:model="mass_power_threshold" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('mass_power_threshold')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Perpanjang follow-up "belum" (menit)</label>
+                    <input type="number" wire:model="followup_extend_minutes" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('followup_extend_minutes')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">ETA "dimatikan lama" sampai jam (HH:MM)</label>
+                    <input type="text" wire:model="intentional_long_until" placeholder="21:00" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('intentional_long_until')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks kirim ulang bantuan</label>
+                    <input type="number" wire:model="inquiry_max_help_resend" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('inquiry_max_help_resend')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Cooldown tanya ulang (jam)</label>
+                    <input type="number" wire:model="inquiry_cooldown_hours" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('inquiry_cooldown_hours')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-1">Maks pertanyaan / insiden TEST</label>
+                    <input type="number" wire:model="test_max_inquiry_per_incident" class="w-full border-gray-300 rounded-md text-sm">
+                    @error('test_max_inquiry_per_incident')<span class="text-xs text-red-600">{{ $message }}</span>@enderror
+                </div>
+            </div>
+        </div>
+
         <button type="submit" class="px-4 py-2 bg-primary text-white rounded-md text-sm">Simpan</button>
     </form>
 </div>

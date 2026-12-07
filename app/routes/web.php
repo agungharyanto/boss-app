@@ -412,6 +412,8 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
     Route::get('/outage', OutageIndex::class)->name('outage.index');
     // v0.10.3 — peta gangguan per insiden (titik ODP terdampak, ramah HP).
     Route::get('/outage/{code}/peta', OutageMap::class)->name('outage.map');
+    // v0.10.5 — detail insiden/tiket per kode (link dari pesan grup tiket).
+    Route::get('/outage/{code}', OutageIndex::class)->name('outage.show');
     Route::get('/settings/outage', OutageSettings::class)->name('settings.outage');
 });
 

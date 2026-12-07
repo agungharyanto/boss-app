@@ -37,10 +37,15 @@ class OutageSendContextArchitectureTest extends TestCase
             }
         }
 
+        sort($constructors);
+
         $this->assertSame(
-            ['app/Services/Network/Outage/OutageCustomerNotifier.php'],
+            [
+                'app/Services/Network/Outage/OutageCustomerInquiryService.php',
+                'app/Services/Network/Outage/OutageCustomerNotifier.php',
+            ],
             $constructors,
-            'OutageSendContext hanya boleh dibangun oleh OutageCustomerNotifier.'
+            'OutageSendContext hanya boleh dibangun oleh OutageCustomerNotifier (notif satu arah) + OutageCustomerInquiryService (pertanyaan dua arah, v0.10.5).'
         );
     }
 
@@ -50,6 +55,7 @@ class OutageSendContextArchitectureTest extends TestCase
         // gateway (yang membacanya) tidak boleh ada.
         $allowed = [
             'app/Services/Network/Outage/OutageCustomerNotifier.php',
+            'app/Services/Network/Outage/OutageCustomerInquiryService.php',
             'app/Services/Whatsapp/WhatsappGatewayService.php',
             'app/Support/Whatsapp/OutageSendContext.php',
         ];

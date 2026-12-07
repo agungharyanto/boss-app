@@ -10985,9 +10985,58 @@ SATU ARAH ke pelanggan terdampak (dimulai → estimasi diperbarui → selesai). 
 - 3 isu Pint pra-ada (CustomerIndex, LegacyDeviceMatcherService, CpeDeviceDatatableControllerTest) — bukan
   file v0.10.4, tidak diperbaiki.
 - Pesan grup teknisi masih disusun sistem (belum lewat template WA).
-- v0.10.5 = pertanyaan pelanggan 2 arah (teks "1/2/3"/"ya"/"2 jam", bukan poll; debounce ≥ 15 menit; maks 1
-  pertanyaan/pelanggan/24 jam; insiden massal tanpa pekerjaan → sampel ≤ 10 pelanggan, ≥ 2 "listrik padam"
-  → gangguan listrik; state percakapan di DB di-key nomor penerima efektif; cabang di
-  `routeToConversationOrFallback` di atas teknisi/WO; teks pertanyaan juga di Template WA Gateway) + tiket
-  minimal (`ticket_status`/`assigned_to` di `outage_incidents`, tab Tiket di `/outage`). v0.10.6 = cakupan +
-  regresi penuh + tutup cluster.
+- Pesan grup teknisi masih disusun sistem (belum lewat template WA).
+
+## Outage Engine — Pertanyaan Dua Arah ke Pelanggan + Tiket Minimal (v0.10.5)
+
+Sub-versi kelima cluster Outage. Pertanyaan 2 arah ke pelanggan (balas 1-4/kata kunci/durasi) +
+ralat jawaban + tiket minimal. Merged `develop`→`main`, tag `v0.10.5` (2026-12-08). Diuji Agung via HP
+(1/2/4, ETA lintas tengah malam, follow-up→tiket, bantuan "xyz", timeout→tiket, ralat, AMBIL/SELESAI,
+link https) & disetujui.
+
+**Gotcha / aturan permanen (pakai ulang untuk balasan pelanggan / link / tiket ke depan):**
+- **Balasan pelanggan diproses outage HANYA bila nomor punya percakapan outage TERBUKA** (`OutageCustomerConversationService::handleInboundReply`, cabang PALING ATAS `routeToConversationOrFallback`).
+  Return `false` → alur japri lama (teknisi/WO/fallback) berjalan apa adanya. Nomor tanpa percakapan →
+  tak disentuh outage.
+- **Ralat jawaban — jawaban terbaru menang.** Selama percakapan terbuka (bukan closed/expired), balasan
+  valid BERBEDA dari sebelumnya mengganti yang lama: ack berawalan **"Jawaban Anda kami perbarui:"** (bodyPrefix
+  via `queueOutageCustomerNotice`), info grup "jawaban diralat → …", ETA dibuat/dibatalkan, `followup_sent_at`
+  direset. Ganti ke 4 → tiket; ralat DARI 4 → tiket belum-diambil (`open`) ditutup `cancelled`, sudah-AMBIL
+  (`in_progress`) dibiarkan + info grup. Sama/beda dideteksi `outage_customer_conversations.answer_signature`
+  (power|none|intentional:short|long|intentional:duration:N). Jawaban sama → tanpa balasan.
+- **Bantuan "Mohon balas 1–4" HANYA sebelum pelanggan pernah menjawab valid** (state `asked`, maks
+  `inquiry_max_help_resend` 2×). Setelah menjawab, pesan tak dikenali → `handleInboundReply` return `false`
+  (diteruskan ke alur japri lama), TANPA bantuan.
+- **Idempoten per insiden+pelanggan:** guard keras di `attemptInquiry` (ada baris `outage_customer_notifications`
+  stage=`inquiry` → keluar tanpa mencatat lagi). KRITIS karena mode uji TIDAK membuat percakapan → tanpa guard
+  insiden nyata akan dicatat `simulated` ulang SETIAP tick command (tumbuh tak terbatas).
+- **Uji pelanggan HANYA lewat insiden TEST ke nomor uji** (maks `test_max_inquiry_per_incident` 1 per insiden).
+  **JANGAN PERNAH mensimulasikan webhook/balasan saat Agung menguji** (penyimpangan v0.10.5: ack "Teknisi Uji"
+  G0242 berasal dari simulasi webhook — jangan diulang).
+- **Link di pesan WA wajib absolut dari `config('app.url')`** via helper **`App\Support\Outage\OutageLink`**
+  (`detail($code)`/`map($code)` = `route(..., absolute: false)` + `app.url`), **jangan `route()` absolut
+  biasa** — pesan sering dibangun DI DALAM request webhook pesan masuk dari gateway yang ber-host internal
+  **`boss-nginx`** → `route()` menghasilkan `http://boss-nginx/...` (bug G0239). Dari CLI (scheduler) fallback ke
+  `app.url` (benar). Jalur non-outage dengan pola sama (`WorkOrderDispatchService::temporarySignedRoute`:
+  activation/close/claim) diflag di Backlog, belum diubah.
+- **Satu balasan per perintah grup.** `G#### SELESAI` pada insiden bertiket → `markDone(announce:false)` +
+  SATU pesan gabungan di `applySelesai` ("Diterima — G#### (tiket) ditandai SELESAI oleh {nama}…"), bukan dua.
+- **Tiket** `outage_incidents.ticket_status`: null/open/in_progress/done/**cancelled**. `reopenStuckTickets`
+  (tick) hanya menyentuh `done` (cancelled/in_progress tidak dibuka lagi). `G#### AMBIL` → in_progress +
+  `ticket_assigned_user_id`/`_label`; dari grup lewat `handleGroupAnswer` (aksi `AMBIL` baru di `parseAnswer`).
+- **RILIS DENGAN MIGRASI:** kode bind-mount aktif saat file disimpan/checkout (SEBELUM `migrate`) → hentikan
+  `boss-scheduler`+`boss-worker`+`boss-whatsapp-worker` dulu, `migrate` secepatnya, baru nyalakan. Webhook
+  pesan masuk di jendela itu bisa gagal/hilang (fire-and-forget; insiden c19f72b: ±90 detik error
+  "relation outage_customer_conversations does not exist", 2 pesan masuk hilang).
+
+**Backlog (dicatat saat penutupan v0.10.5):**
+- Simpan webhook WA masuk dulu (mentah) SEBELUM diproses, agar tak hilang saat deploy/error.
+- **Link `WorkOrderDispatchService` (temporarySignedRoute: activation/close/claim) bergantung host request —
+  berisiko host internal bila kelak dibangun di jalur webhook; pakai pola `OutageLink` (app.url).**
+- 4 baris `outage_customer_notifications` stage=inquiry `decision=skipped` adalah artefak versi antara
+  (commit `addc65a` sebelum amend) — bukan data uji, jangan dihapus.
+- Pesan grup teknisi masih disusun sistem (belum lewat template WA).
+- Insiden simulasi "Teknisi Uji" pada G0242 (ack dari simulasi webhook saya sendiri) — tercatat sebagai
+  penyimpangan uji.
+- v0.10.6 = utas reply/quote per tiket + penugasan teknisi per wilayah (@mention, fallback semua teknisi aktif)
+  + ringkasan bila banyak tiket. v0.10.7 = laporan cakupan + regresi penuh + tutup cluster v0.10.0.

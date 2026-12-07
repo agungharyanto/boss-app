@@ -1,5 +1,5 @@
 @php use App\Enums\LinkStatus; use App\Enums\OutageEventKind; @endphp
-<div class="p-4 sm:p-6 max-w-6xl mx-auto" @if(in_array($tab, ['active','history'])) wire:poll.30s @endif>
+<div class="p-4 sm:p-6 max-w-6xl mx-auto" @if(in_array($tab, ['active','history','tickets'])) wire:poll.30s @endif>
     <div class="flex items-center justify-between mb-4">
         <h1 class="text-xl font-semibold text-[color:var(--color-text,#111827)]">Gangguan</h1>
     </div>
@@ -9,6 +9,7 @@
         @foreach ([
             'active' => 'Aktif',
             'history' => 'Riwayat',
+            'tickets' => 'Tiket',
             'pppoe' => 'PPPoE Bermasalah',
             'coverage' => 'Cakupan',
         ] as $key => $label)
@@ -140,6 +141,107 @@
                     </div>
                 </div>
             @endif
+
+            {{-- v0.10.5 — Tiket --}}
+            @php
+                $tStatus = $selectedIncident->ticket_status;
+                $tLabels = ['open' => 'Terbuka', 'in_progress' => 'Ditangani', 'done' => 'Selesai'];
+                $tBadge = ['open' => 'bg-red-100 text-red-800', 'in_progress' => 'bg-amber-100 text-amber-800', 'done' => 'bg-green-100 text-green-800'];
+            @endphp
+            <div class="mt-4 border-t pt-3">
+                <div class="flex items-center gap-2 mb-2">
+                    <h3 class="text-sm font-semibold">Tiket</h3>
+                    @if ($tStatus)
+                        <span class="text-xs px-2 py-0.5 rounded {{ $tBadge[$tStatus] ?? 'bg-gray-100 text-gray-700' }}">{{ $tLabels[$tStatus] ?? $tStatus }}</span>
+                        @if ($selectedIncident->ticket_assigned_label)
+                            <span class="text-xs text-gray-600">· {{ $selectedIncident->ticket_assigned_label }}</span>
+                        @endif
+                    @else
+                        <span class="text-xs text-gray-400">Belum ada tiket</span>
+                    @endif
+                </div>
+                @can('outage.manage')
+                    @if ($tStatus)
+                        <div class="flex flex-wrap items-center gap-2 mb-2">
+                            <button type="button" wire:click="setTicketStatus('open')" class="text-xs px-2 py-1 border rounded hover:bg-gray-50">Terbuka</button>
+                            <button type="button" wire:click="setTicketStatus('in_progress')" class="text-xs px-2 py-1 border rounded hover:bg-gray-50">Ditangani</button>
+                            <button type="button" wire:click="setTicketStatus('done')" class="text-xs px-2 py-1 border rounded hover:bg-gray-50">Selesai</button>
+                            <select wire:model="ticketAssignee" class="text-xs border-gray-300 rounded-md px-2 py-1">
+                                <option value="">— Pilih penanggung jawab —</option>
+                                @foreach ($assigneeOptions as $opt)
+                                    <option value="{{ $opt['value'] }}">{{ $opt['label'] }}</option>
+                                @endforeach
+                            </select>
+                            <button type="button" wire:click="assignTicket" class="text-xs px-2 py-1 border rounded bg-primary text-white hover:opacity-90">Tetapkan</button>
+                        </div>
+                    @endif
+                @endcan
+            </div>
+
+            {{-- v0.10.5 — Percakapan pelanggan (pertanyaan dua arah) --}}
+            @if ($selectedConversations->isNotEmpty())
+                <div class="mt-4 border-t pt-3">
+                    <h3 class="text-sm font-semibold mb-2">Percakapan Pelanggan</h3>
+                    @php
+                        $convStateLabels = ['asked' => 'Ditanya', 'awaiting_followup' => 'Tanya ulang', 'answered_waiting' => 'Menunggu', 'closed' => 'Ditutup', 'expired' => 'Tanpa jawaban'];
+                        $convAnswerLabels = ['power' => 'listrik padam', 'intentional' => 'sengaja dimatikan', 'none' => 'tidak tahu', 'unknown' => '—'];
+                    @endphp
+                    <div class="space-y-1 max-h-60 overflow-auto">
+                        @foreach ($selectedConversations as $c)
+                            <div class="text-xs flex items-center justify-between gap-2 border-b border-gray-50 pb-1" wire:key="conv-{{ $c->id }}">
+                                <span class="truncate">{{ $c->customer?->name ?? 'Pelanggan #'.$c->customer_id }}@if($c->is_test) <span class="text-amber-600">(uji)</span>@endif</span>
+                                <span class="shrink-0 text-gray-600">
+                                    {{ $convStateLabels[$c->state] ?? $c->state }}
+                                    @if ($c->answer) · {{ $convAnswerLabels[$c->answer] ?? $c->answer }}@endif
+                                    @if ($c->eta_at) · ETA {{ $c->eta_at->translatedFormat('d M H:i') }}@endif
+                                    @if ($c->ticket_triggered) · <span class="text-red-600">tiket</span>@endif
+                                </span>
+                            </div>
+                        @endforeach
+                    </div>
+                </div>
+            @endif
+        </div>
+    @endif
+
+    {{-- Tab: Tiket --}}
+    @if ($tab === 'tickets')
+        <div class="flex flex-wrap gap-2 mb-3">
+            @foreach (['all' => 'Semua', 'open' => 'Terbuka', 'in_progress' => 'Ditangani', 'done' => 'Selesai'] as $fk => $fl)
+                <button type="button" wire:click="$set('ticketFilter', '{{ $fk }}')" wire:key="tf-{{ $fk }}"
+                    class="text-xs px-2 py-1 rounded border {{ $ticketFilter === $fk ? 'border-primary text-primary' : 'border-gray-200 text-gray-500' }}">{{ $fl }}</button>
+            @endforeach
+        </div>
+        <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+            <table class="min-w-full text-sm">
+                <thead class="bg-gray-50 text-left text-xs text-gray-500">
+                    <tr>
+                        <th class="px-3 py-2">Kode</th>
+                        <th class="px-3 py-2">Lokasi</th>
+                        <th class="px-3 py-2">Terdampak</th>
+                        <th class="px-3 py-2">Penanggung jawab</th>
+                        <th class="px-3 py-2">Status Tiket</th>
+                        <th class="px-3 py-2">Umur</th>
+                        <th class="px-3 py-2"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @php $tLabels = ['open' => 'Terbuka', 'in_progress' => 'Ditangani', 'done' => 'Selesai']; $tBadge = ['open' => 'bg-red-100 text-red-800', 'in_progress' => 'bg-amber-100 text-amber-800', 'done' => 'bg-green-100 text-green-800']; @endphp
+                    @forelse ($ticketIncidents as $inc)
+                        <tr class="border-t border-gray-100" wire:key="tkt-{{ $inc->id }}">
+                            <td class="px-3 py-2 font-medium">{{ $inc->code }}</td>
+                            <td class="px-3 py-2">{{ $inc->scope_type->label() }}: {{ $inc->scope_label }}</td>
+                            <td class="px-3 py-2">{{ $inc->active_count ?? $inc->affected_count }}</td>
+                            <td class="px-3 py-2 text-gray-600">{{ $inc->ticket_assigned_label ?? ($inc->assignedUser?->name ?? '—') }}</td>
+                            <td class="px-3 py-2"><span class="text-xs px-2 py-0.5 rounded {{ $tBadge[$inc->ticket_status] ?? 'bg-gray-100 text-gray-700' }}">{{ $tLabels[$inc->ticket_status] ?? $inc->ticket_status }}</span></td>
+                            <td class="px-3 py-2 text-gray-600">{{ $inc->ticket_opened_at?->diffForHumans() }}</td>
+                            <td class="px-3 py-2"><button type="button" wire:click="openIncident({{ $inc->id }})" class="text-primary hover:underline text-sm">Detail</button></td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="7" class="px-3 py-6 text-center text-gray-500">Tidak ada tiket.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
         </div>
     @endif
 

@@ -16,6 +16,7 @@ use App\Models\WhatsappNotificationGroup;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
 use App\Services\Whatsapp\WhatsappGroupRouter;
+use App\Support\Outage\OutageLink;
 use App\Support\WhatsappPhone;
 
 /**
@@ -75,6 +76,8 @@ class OutageGroupConversationService
         private readonly WhatsappGroupRouter $router,
         private readonly IncidentLocationService $location,
         private readonly OutageCustomerNotifier $customerNotifier,
+        private readonly OutageCustomerInquiryService $customerInquiry,
+        private readonly OutageTicketService $tickets,
     ) {}
 
     /**
@@ -372,6 +375,18 @@ class OutageGroupConversationService
             return;
         }
 
+        // v0.10.5 — AMBIL tiket (di luar alur vote poll). Hanya bila ada tiket
+        // aktif (open/in_progress).
+        if (($answer['action'] ?? null) === 'AMBIL') {
+            if ($this->tickets->hasActiveTicket($incident)) {
+                $this->tickets->assign($incident, $identity);
+            } else {
+                $this->logEvent($incident, 'technician', 'ticket_ambil_no_ticket', "AMBIL {$incident->code} diabaikan — tidak ada tiket aktif.", $identity);
+            }
+
+            return;
+        }
+
         // v0.10.4 — begitu notifikasi PELANGGAN diterbitkan (customer_notified_at
         // terisi), arah tak boleh DIBALIK: TIDAK (no_technician_work) diblokir —
         // kami sudah memberi tahu pelanggan bahwa perbaikan sedang berlangsung.
@@ -516,9 +531,23 @@ class OutageGroupConversationService
             'reminder_sent_at' => now(), // penanda waktu SELESAI untuk cek "masih down" 10 menit
         ])->save();
 
-        $msg = $changed
-            ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} dilaporkan SELESAI. Kami pantau pemulihannya."
-            : "Diterima — {$incident->code} dilaporkan SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        // v0.10.5 — SATU balasan per perintah. Bila insiden bertiket, SELESAI
+        // juga menutup tiket (Terbuka/Ditangani → Selesai) TAPI markDone tak
+        // mengirim balasannya sendiri (announce:false) — satu pesan gabungan
+        // di bawah. Pemantauan "masih down 10 menit → buka lagi" di
+        // OutageCustomerConversationService::tick (reopenStuckTickets).
+        $hasTicket = $this->tickets->hasActiveTicket($incident);
+        if ($hasTicket) {
+            $this->tickets->markDone($incident, $identity, announce: false);
+            $msg = $changed
+                ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} (tiket) ditandai SELESAI. Kami pantau pemulihannya."
+                : "Diterima — {$incident->code} (tiket) ditandai SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        } else {
+            $msg = $changed
+                ? "Jawaban diubah oleh {$this->who($identity)}: {$incident->code} dilaporkan SELESAI. Kami pantau pemulihannya."
+                : "Diterima — {$incident->code} dilaporkan SELESAI oleh {$this->who($identity)}. Kami pantau pemulihannya.";
+        }
+
         $this->sendText($incident, $group, $msg);
         $this->logEvent($incident, 'technician', 'group_answer_selesai', ($changed ? 'UBAH→' : '').'SELESAI dilaporkan.', $identity);
     }
@@ -629,9 +658,14 @@ class OutageGroupConversationService
         // Buang kode & kata aksi sebelum mengurai ETA (hindari digit kode ikut
         // terbaca sebagai menit).
         $rest = preg_replace('/\bG0*\d+\b/i', ' ', $t) ?? $t;
-        $rest = preg_replace('/\b(ya|tidak|ga|gak|selesai|belum|beres)\b/i', ' ', $rest) ?? $rest;
+        $rest = preg_replace('/\b(ya|tidak|ga|gak|selesai|belum|beres|ambil)\b/i', ' ', $rest) ?? $rest;
         $eta = self::parseEtaMinutes($rest);
 
+        // v0.10.5 — AMBIL tiket (teknisi mengambil tanggung jawab). Dicek sebelum
+        // SELESAI agar "AMBIL" tidak salah terbaca.
+        if (preg_match('/\bambil\b/i', $t)) {
+            return ['action' => 'AMBIL', 'eta' => null, 'code' => $code];
+        }
         if (preg_match('/\b(selesai|beres)\b/i', $t)) {
             return ['action' => 'SELESAI', 'eta' => null, 'code' => $code];
         }
@@ -786,7 +820,7 @@ class OutageGroupConversationService
             $lines[] = "📍 {$link['code']}: {$link['url']}";
         }
 
-        $lines[] = '🗺 Peta: '.route('web.outage.map', ['code' => $incident->code]).' (butuh login)';
+        $lines[] = '🗺 Peta: '.OutageLink::map($incident->code).' (butuh login)';
 
         $lines[] = '';
         $lines[] = 'Jawab lewat poll di atas, atau ketik:';
@@ -868,5 +902,12 @@ class OutageGroupConversationService
     private function customerNotificationHook(OutageIncident $incident, string $trigger): void
     {
         $this->customerNotifier->handle($incident, $trigger);
+
+        // v0.10.5 — insiden MASSAL yang dijawab TIDAK / tanpa jawaban 10 menit:
+        // tanya SAMPEL pelanggan (listrik/dimatikan/tidak tahu). Trigger lain
+        // (working/extended/resolved/still_down) tidak memicu pertanyaan.
+        if (in_array($trigger, ['no_work', 'no_answer'], true)) {
+            $this->customerInquiry->triggerMassSample($incident);
+        }
     }
 }

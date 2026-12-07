@@ -19,8 +19,10 @@ use App\Models\User;
 use App\Models\WhatsappGroupRoute;
 use App\Models\WhatsappNotificationGroup;
 use App\Services\Network\Outage\IncidentLocationService;
+use App\Services\Network\Outage\OutageCustomerInquiryService;
 use App\Services\Network\Outage\OutageCustomerNotifier;
 use App\Services\Network\Outage\OutageGroupConversationService;
+use App\Services\Network\Outage\OutageTicketService;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
 use App\Services\Whatsapp\WhatsappGroupRouter;
@@ -68,7 +70,7 @@ class OutageGroupConversationServiceTest extends TestCase
         $gateway = Mockery::mock(WhatsappGatewayService::class);
         $gateway->shouldReceive('buildAndQueueForGroup')->andReturnNull()->byDefault();
 
-        return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock());
+        return new OutageGroupConversationService($gateway, $clientMock, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock(), $this->inquiryMock(), $this->ticketMock());
     }
 
     /**
@@ -79,6 +81,27 @@ class OutageGroupConversationServiceTest extends TestCase
     {
         $m = Mockery::mock(OutageCustomerNotifier::class);
         $m->shouldReceive('handle')->andReturn(['sent' => 0, 'simulated' => 0, 'skipped' => 0])->byDefault();
+
+        return $m;
+    }
+
+    /** v0.10.5 — pertanyaan pelanggan + tiket di-mock no-op di test GRUP. */
+    private function inquiryMock(): OutageCustomerInquiryService
+    {
+        $m = Mockery::mock(OutageCustomerInquiryService::class);
+        $m->shouldReceive('triggerMassSample')->andReturn(['sent' => 0, 'simulated' => 0, 'skipped' => 0])->byDefault();
+
+        return $m;
+    }
+
+    private function ticketMock(): OutageTicketService
+    {
+        $m = Mockery::mock(OutageTicketService::class);
+        $m->shouldReceive('hasActiveTicket')->andReturn(false)->byDefault();
+        $m->shouldReceive('assign')->byDefault();
+        $m->shouldReceive('markDone')->byDefault();
+        $m->shouldReceive('open')->byDefault();
+        $m->shouldReceive('reopen')->byDefault();
 
         return $m;
     }
@@ -102,7 +125,7 @@ class OutageGroupConversationServiceTest extends TestCase
                 return null;
             });
 
-        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock());
+        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock(), $this->inquiryMock(), $this->ticketMock());
     }
 
     private function incident(array $attrs = []): OutageIncident
@@ -515,5 +538,102 @@ class OutageGroupConversationServiceTest extends TestCase
 
         $this->assertCount(1, $sent);
         $this->assertSame(1, OutageIncidentEvent::where('incident_id', $incident->id)->where('kind', 'group_answer_ya')->count());
+    }
+
+    // ── v0.10.5 tiket grup (AMBIL / SELESAI) ─────────────────────────────
+
+    private function serviceRealTicket(): OutageGroupConversationService
+    {
+        $gateway = Mockery::mock(WhatsappGatewayService::class);
+        $gateway->shouldReceive('buildAndQueueForGroup')->andReturnNull()->byDefault();
+        $client = Mockery::mock(WhatsappGroupGatewayClient::class);
+        $client->shouldReceive('sendPoll')->andReturn('POLL-1')->byDefault();
+        $ticket = new OutageTicketService($gateway, new WhatsappGroupRouter, new IncidentLocationService);
+
+        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock(), $this->inquiryMock(), $ticket);
+    }
+
+    public function test_ambil_lalu_selesai_menggerakkan_tiket(): void
+    {
+        $incident = $this->incident([
+            'code' => 'G0101',
+            'scope_type' => OutageScopeType::Customer->value,
+            'ticket_status' => OutageIncident::TICKET_OPEN,
+            'ticket_opened_at' => now(),
+        ]);
+
+        $service = $this->serviceRealTicket();
+
+        $service->handleGroupAnswer($this->group, 'G0101 AMBIL', [], [], ['phone' => '081234567890', 'push_name' => 'Teknisi A'], null, null);
+        $incident->refresh();
+        $this->assertSame(OutageIncident::TICKET_IN_PROGRESS, $incident->ticket_status);
+        $this->assertSame('Teknisi A', $incident->ticket_assigned_label);
+
+        $service->handleGroupAnswer($this->group, 'G0101 SELESAI', [], [], ['phone' => '081234567890', 'push_name' => 'Teknisi A'], null, null);
+        $incident->refresh();
+        $this->assertSame(OutageIncident::TICKET_DONE, $incident->ticket_status);
+        $this->assertNotNull($incident->ticket_closed_at);
+    }
+
+    public function test_ambil_tanpa_tiket_diabaikan(): void
+    {
+        $incident = $this->incident(['code' => 'G0102', 'group_state' => OutageGroupState::Asked->value]);
+
+        $this->serviceRealTicket()->handleGroupAnswer($this->group, 'G0102 AMBIL', [], [], ['phone' => '081234567890'], null, null);
+
+        $incident->refresh();
+        $this->assertNull($incident->ticket_status);
+    }
+
+    // Service capturing + ticket service NYATA (untuk hitung pesan grup SELESAI).
+    private function serviceCapturingRealTicket(array &$sent): OutageGroupConversationService
+    {
+        $gateway = Mockery::mock(WhatsappGatewayService::class);
+        $gateway->shouldReceive('buildAndQueueForGroup')
+            ->andReturnUsing(function ($event, $tenantId, $jid, $vars, $sessionKey = 'direct') use (&$sent) {
+                $sent[] = $vars['outage_message'] ?? '';
+
+                return null;
+            });
+        $client = Mockery::mock(WhatsappGroupGatewayClient::class);
+        $client->shouldReceive('sendPoll')->andReturn('POLL-1')->byDefault();
+        $ticket = new OutageTicketService($gateway, new WhatsappGroupRouter, new IncidentLocationService);
+
+        return new OutageGroupConversationService($gateway, $client, new WhatsappGroupRouter, new IncidentLocationService, $this->notifierMock(), $this->inquiryMock(), $ticket);
+    }
+
+    public function test_selesai_bertiket_satu_balasan_grup(): void
+    {
+        $incident = $this->incident([
+            'code' => 'G0103',
+            'scope_type' => OutageScopeType::Customer->value,
+            'group_state' => OutageGroupState::Working->value,
+            'ticket_status' => OutageIncident::TICKET_IN_PROGRESS,
+            'ticket_opened_at' => now(),
+        ]);
+
+        $sent = [];
+        $this->serviceCapturingRealTicket($sent)->handleGroupAnswer($this->group, 'G0103 SELESAI', [], [], ['phone' => '081234567890', 'push_name' => 'Teknisi A'], null, null);
+
+        $this->assertCount(1, $sent); // TEPAT satu balasan (bukan dua)
+        $this->assertStringContainsString('ditandai SELESAI', $sent[0]);
+        $incident->refresh();
+        $this->assertSame(OutageIncident::TICKET_DONE, $incident->ticket_status);
+    }
+
+    public function test_selesai_tanpa_tiket_satu_balasan_grup(): void
+    {
+        $incident = $this->incident([
+            'code' => 'G0104',
+            'group_state' => OutageGroupState::Working->value,
+        ]);
+
+        $sent = [];
+        $this->serviceCapturingRealTicket($sent)->handleGroupAnswer($this->group, 'G0104 SELESAI', [], [], ['phone' => '081234567890'], null, null);
+
+        $this->assertCount(1, $sent);
+        $this->assertStringContainsString('dilaporkan SELESAI', $sent[0]);
+        $incident->refresh();
+        $this->assertNull($incident->ticket_status);
     }
 }

@@ -123,10 +123,11 @@ class WhatsappGatewayService
         Customer $customer,
         array $variables,
         ?OutageSendContext $context = null,
+        string $bodyPrefix = '',
     ): CustomerAutoSendDecision {
         // Jalur UJI (context != null) — BYPASS gerbang, kirim ke nomor uji.
         if ($context !== null) {
-            $log = $this->doCreateOutageNotice($event, $customer, $variables, $context);
+            $log = $this->doCreateOutageNotice($event, $customer, $variables, $context, 0, $bodyPrefix);
 
             return new CustomerAutoSendDecision(
                 $log !== null ? CustomerAutoSendResult::Queued : CustomerAutoSendResult::SkippedTemplateInactive,
@@ -139,7 +140,7 @@ class WhatsappGatewayService
             $event,
             $customer,
             null,
-            fn (int $delaySeconds): ?WhatsappMessageLog => $this->doCreateOutageNotice($event, $customer, $variables, null, $delaySeconds),
+            fn (int $delaySeconds): ?WhatsappMessageLog => $this->doCreateOutageNotice($event, $customer, $variables, null, $delaySeconds, $bodyPrefix),
             fn (): bool => $this->templateService->resolve($event, $customer->tenant_id, $customer->reseller_id) !== null,
             urgent: true,
         );
@@ -156,6 +157,7 @@ class WhatsappGatewayService
         array $variables,
         ?OutageSendContext $context,
         int $delaySeconds = 0,
+        string $bodyPrefix = '',
     ): ?WhatsappMessageLog {
         $template = $this->templateService->resolve($event, $customer->tenant_id, $customer->reseller_id);
 
@@ -165,7 +167,9 @@ class WhatsappGatewayService
             return null;
         }
 
-        $rendered = ($context?->captionPrefix ?? '').$this->templateService->render($template->content, $variables);
+        // Awalan UJI (context) di PALING LUAR, lalu awalan isi (mis. "Mohon
+        // balas dengan angka 1–4." untuk kirim ulang), lalu teks template.
+        $rendered = ($context?->captionPrefix ?? '').$bodyPrefix.$this->templateService->render($template->content, $variables);
 
         // Mode Uji insiden TEST: penerima DIGANTI ke nomor uji; default = nomor
         // pelanggan asli (jalur NYATA/aktif).

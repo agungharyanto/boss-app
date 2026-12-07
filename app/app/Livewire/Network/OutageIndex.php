@@ -7,9 +7,12 @@ use App\Enums\OutageStatus;
 use App\Models\CpeDevice;
 use App\Models\CustomerLinkState;
 use App\Models\OdpPort;
+use App\Models\OutageCustomerConversation;
 use App\Models\OutageCustomerNotification;
 use App\Models\OutageIncident;
 use App\Models\OutageSelfcheckAction;
+use App\Models\Technician;
+use App\Models\User;
 use App\Services\Network\Outage\IncidentLocationService;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Url;
@@ -29,9 +32,26 @@ class OutageIndex extends Component
 
     public string $note = '';
 
-    public function mount(): void
+    /** v0.10.5 — filter tab Tiket: all|open|in_progress|done. */
+    #[Url]
+    public string $ticketFilter = 'all';
+
+    /** v0.10.5 — pilihan penanggung jawab tiket ("u:{id}" / "t:{id}"). */
+    public string $ticketAssignee = '';
+
+    public function mount(?string $code = null): void
     {
         abort_unless(Auth::user()?->can('outage.view'), 403);
+
+        // v0.10.5 — dibuka via /outage/{code} (link dari pesan grup tiket) →
+        // langsung tampilkan detail insiden + tab Tiket.
+        if ($code !== null && $code !== '') {
+            $incident = OutageIncident::where('code', $code)->first();
+            if ($incident !== null) {
+                $this->selectedIncidentId = $incident->id;
+                $this->tab = 'tickets';
+            }
+        }
     }
 
     public function selectTab(string $tab): void
@@ -72,6 +92,107 @@ class OutageIndex extends Component
         session()->flash('outage-note-saved', 'Catatan ditambahkan.');
     }
 
+    /**
+     * v0.10.5 — opsi penanggung jawab tiket: teknisi ("t:{id}") + staf ("u:{id}").
+     *
+     * @return list<array{value: string, label: string}>
+     */
+    public function assigneeOptions(): array
+    {
+        $tenantId = Auth::user()->tenant_id;
+
+        $options = [];
+        foreach (Technician::query()->where('tenant_id', $tenantId)->orderBy('name')->get() as $t) {
+            $options[] = ['value' => 't:'.$t->id, 'label' => 'Teknisi: '.$t->name];
+        }
+        foreach (User::query()->where('tenant_id', $tenantId)->orderBy('name')->get() as $u) {
+            $options[] = ['value' => 'u:'.$u->id, 'label' => 'Staf: '.$u->name];
+        }
+
+        return $options;
+    }
+
+    public function assignTicket(): void
+    {
+        abort_unless(Auth::user()?->can('outage.manage'), 403);
+
+        $incident = OutageIncident::find($this->selectedIncidentId);
+        if ($incident === null || $this->ticketAssignee === '') {
+            return;
+        }
+
+        $tenantId = Auth::user()->tenant_id;
+        [$kind, $id] = array_pad(explode(':', $this->ticketAssignee, 2), 2, null);
+        $userId = null;
+        $label = null;
+
+        if ($kind === 't') {
+            $t = Technician::query()->where('tenant_id', $tenantId)->find((int) $id);
+            if ($t !== null) {
+                $userId = $t->user_id;
+                $label = $t->name;
+            }
+        } elseif ($kind === 'u') {
+            $u = User::query()->where('tenant_id', $tenantId)->find((int) $id);
+            if ($u !== null) {
+                $userId = $u->id;
+                $label = $u->name;
+            }
+        }
+
+        if ($label === null) {
+            return;
+        }
+
+        $incident->forceFill([
+            'ticket_assigned_user_id' => $userId,
+            'ticket_assigned_label' => $label,
+            'ticket_status' => $incident->ticket_status === OutageIncident::TICKET_OPEN
+                ? OutageIncident::TICKET_IN_PROGRESS
+                : ($incident->ticket_status ?? OutageIncident::TICKET_IN_PROGRESS),
+        ])->save();
+
+        $incident->events()->create([
+            'occurred_at' => now(),
+            'actor_type' => 'admin',
+            'actor_user_id' => Auth::id(),
+            'kind' => 'ticket_assigned',
+            'body' => "Tiket {$incident->code} ditetapkan ke {$label} (admin).",
+        ]);
+
+        session()->flash('outage-note-saved', 'Penanggung jawab tiket disimpan.');
+    }
+
+    public function setTicketStatus(string $status): void
+    {
+        abort_unless(Auth::user()?->can('outage.manage'), 403);
+
+        if (! in_array($status, [OutageIncident::TICKET_OPEN, OutageIncident::TICKET_IN_PROGRESS, OutageIncident::TICKET_DONE], true)) {
+            return;
+        }
+
+        $incident = OutageIncident::find($this->selectedIncidentId);
+        if ($incident === null) {
+            return;
+        }
+
+        $incident->forceFill([
+            'ticket_status' => $status,
+            'ticket_opened_at' => $incident->ticket_opened_at ?? now(),
+            'ticket_closed_at' => $status === OutageIncident::TICKET_DONE ? now() : null,
+        ])->save();
+
+        $incident->events()->create([
+            'occurred_at' => now(),
+            'actor_type' => 'admin',
+            'actor_user_id' => Auth::id(),
+            'kind' => 'ticket_status',
+            'body' => "Status tiket {$incident->code} diubah ke {$status} (admin).",
+        ]);
+
+        session()->flash('outage-note-saved', 'Status tiket diperbarui.');
+    }
+
     public function render()
     {
         $data = [
@@ -83,6 +204,9 @@ class OutageIndex extends Component
             'selectedIncident' => null,
             'selectedIncidentLocation' => null,
             'customerNotices' => collect(),
+            'ticketIncidents' => collect(),
+            'selectedConversations' => collect(),
+            'assigneeOptions' => [],
         ];
 
         if ($this->tab === 'active' || $this->selectedIncidentId !== null) {
@@ -166,12 +290,28 @@ class OutageIndex extends Component
             ];
         }
 
+        if ($this->tab === 'tickets') {
+            // v0.10.5 — daftar insiden bertiket (Terbuka/Ditangani/Selesai).
+            $data['ticketIncidents'] = OutageIncident::query()
+                ->whereNotNull('ticket_status')
+                ->when($this->ticketFilter !== 'all', fn ($q) => $q->where('ticket_status', $this->ticketFilter))
+                ->withCount(['customers as active_count' => fn ($q) => $q->whereNull('recovered_at')])
+                ->with('assignedUser:id,name')
+                ->orderByRaw("CASE ticket_status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END")
+                ->latest('ticket_opened_at')
+                ->limit(300)
+                ->get();
+            $data['assigneeOptions'] = $this->assigneeOptions();
+        }
+
         if ($this->selectedIncidentId !== null) {
+            $data['assigneeOptions'] = $this->assigneeOptions();
             $data['selectedIncident'] = OutageIncident::with([
                 'customers.customer',
                 'customers.subscription',
                 'events' => fn ($q) => $q->orderBy('occurred_at'),
                 'events.actor',
+                'assignedUser:id,name',
             ])->find($this->selectedIncidentId);
 
             if ($data['selectedIncident'] !== null) {
@@ -188,6 +328,13 @@ class OutageIndex extends Component
                     ->orderBy('id')
                     ->get()
                     ->groupBy('stage');
+
+                // v0.10.5 — percakapan pertanyaan dua arah ke pelanggan.
+                $data['selectedConversations'] = OutageCustomerConversation::query()
+                    ->where('incident_id', $this->selectedIncidentId)
+                    ->with('customer:id,name')
+                    ->orderBy('id')
+                    ->get();
             }
         }
 

@@ -10948,3 +10948,46 @@ T-5 → SELESAI) & disetujui.
 - GPS pelanggan 0; alamat teks bebas tanpa kolom desa (heuristik `areaFromAddress`).
 - Nama grup asli di WhatsApp ("Gangguan Jaringan" bila belum diganti) — label internal BOSS hanya penamaan,
   JID yang menentukan tujuan.
+
+## Outage Engine — Notif Gangguan ke Pelanggan Satu Arah (v0.10.4)
+
+Sub-versi keempat cluster Outage. Insiden MASSAL yang dijawab **YA** teknisi di grup memicu notifikasi
+SATU ARAH ke pelanggan terdampak (dimulai → estimasi diperbarui → selesai). Merged `develop`→`main`, tag
+`v0.10.4` (2026-12-07). Diuji Agung via insiden TEST (kiriman hanya ke nomor uji) & disetujui.
+
+**Gotcha / aturan permanen (pakai ulang untuk notif pelanggan / gerbang kirim berikutnya):**
+- **Notif gangguan ke pelanggan HANYA lewat `OutageCustomerNotifier`** (mengisi `customerNotificationHook`
+  `OutageGroupConversationService`) — tidak ada jalur lain yang mengirim 3 event ini.
+- **Teks dikelola di Template WA Gateway** (tab "Template Pesan", grup "Gangguan"), BUKAN lagi kolom teks
+  `outage_settings` (3 kolom `customer_notice_*_text` sudah DI-DROP). Mengubah teks = edit template di
+  halaman itu; jangan cari kolom teks di `outage_settings` (tinggal mode + batas).
+- **3 event di luar `autoEvents`** (`outage_customer_notice`/`_updated`/`_resolved`) → `CustomerAutoSendGate`
+  kelas urgent. **Urgent HANYA melewati cek jendela jam (#5), plafon gabungan (#6), slot batch (#8.5 → delay
+  0).** Urgent **TIDAK PERNAH** melewati: opt-out pelanggan, saklar `customer_auto_notify_enabled`, template
+  aktif, sesi connected, pemutus, **Mode Uji**. Jadi mode `aktif` tetap diblok bila Notifikasi Otomatis OFF
+  atau Mode Uji ON — sama seperti jalur otomatis pelanggan lain.
+- **Uji HANYA lewat insiden TEST ke nomor uji.** `OutageSendContext` (dijaga `OutageSendContextArchitectureTest`
+  — hanya dibangun `OutageCustomerNotifier`) mengalihkan insiden TEST (`held` / `scope_label` `TEST%`) ke
+  `invoice_pdf_test_recipient` tenant + awalan caption "[UJI → {nama}]". `isTestIncident()` = `held` ||
+  `scope_label` berawalan "TEST" (penanda durable — JANGAN andalkan `held` yang sempat dibalik `--resolve`
+  sebelum hook, bug G0127 v0.10.4).
+- **`{eta}` Carbon 3**: `(int) $today->diffInDays($etaDay, false)` — cast `(int)` wajib (diffInDays float/
+  bertanda), else `=== 0/1` gagal. 0 → "HH:MM", 1 → "HH:MM besok", lainnya → "HH:MM, j M" (locale id, zona
+  Asia/Jakarta).
+- **`{region}` (`IncidentLocationService::customerNoticeRegion()`)**: region_name → nama ODC/ODP → desa/
+  kelurahan ringkas → "lokasi Anda" — selalu `trim()` + buang kosong (ODC "BUMIREJA " pernah bawa spasi
+  ekor). `areaFromAddress` berhenti di kata kunci administratif (Kec/Kab/Kota/RT/RW/koma), tak memotong di
+  tengah kata; fallback `limitWords`.
+- **`customer_notified_at`** mengunci keputusan: perubahan vote YA→TIDAK hanya diblok SETELAH kolom ini
+  terisi (pelanggan sudah diberi tahu "dimulai") — mencegah pembatalan di belakang pesan yang sudah kirim.
+
+**Backlog (dicatat saat penutupan v0.10.4):**
+- 3 isu Pint pra-ada (CustomerIndex, LegacyDeviceMatcherService, CpeDeviceDatatableControllerTest) — bukan
+  file v0.10.4, tidak diperbaiki.
+- Pesan grup teknisi masih disusun sistem (belum lewat template WA).
+- v0.10.5 = pertanyaan pelanggan 2 arah (teks "1/2/3"/"ya"/"2 jam", bukan poll; debounce ≥ 15 menit; maks 1
+  pertanyaan/pelanggan/24 jam; insiden massal tanpa pekerjaan → sampel ≤ 10 pelanggan, ≥ 2 "listrik padam"
+  → gangguan listrik; state percakapan di DB di-key nomor penerima efektif; cabang di
+  `routeToConversationOrFallback` di atas teknisi/WO; teks pertanyaan juga di Template WA Gateway) + tiket
+  minimal (`ticket_status`/`assigned_to` di `outage_incidents`, tab Tiket di `/outage`). v0.10.6 = cakupan +
+  regresi penuh + tutup cluster.

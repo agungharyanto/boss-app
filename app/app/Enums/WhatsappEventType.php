@@ -198,6 +198,38 @@ enum WhatsappEventType: string
      */
     case OutageGroupAlert = 'outage_group_alert';
 
+    /**
+     * v0.10.4 — notifikasi SATU ARAH ke PELANGGAN terdampak insiden MASSAL yang
+     * dijawab teknisi YA: perbaikan + ETA (started), update ETA diperpanjang
+     * (updated), selesai saat pulih (resolved). Penerima: pelanggan
+     * (`customers.phone_number`). Dirutekan lewat "jalur pelanggan"
+     * (WhatsappGatewayService), TAPI sebagai KELAS URGENT: gerbang
+     * CustomerAutoSendGate melewati cek jendela jam + plafon gabungan + slot
+     * batch (dikirim jam berapa pun), namun TETAP patuh saklar utama/opt-out/
+     * pemutus/sesi/template/Mode Uji. SENGAJA TIDAK masuk autoEvents() → tidak
+     * menghitung plafon gabungan maupun pemutus invoice. Template
+     * `outage_customer_notice` = pembungkus {outage_message} (teks per tahap
+     * disusun OutageCustomerNotifier dari outage_settings). Mode uji: insiden
+     * TEST → kirim sungguhan ke nomor uji lewat konteks kirim uji (bypass
+     * gerbang, pola yang sama dengan kirim manual PDF invoice); insiden nyata →
+     * dicatat "simulated" tanpa kirim. Pertanyaan ke pelanggan + tiket = v0.10.5.
+     * Satu-satunya event type pelanggan baru yang diizinkan di sub-versi ini.
+     */
+    case OutageCustomerNotice = 'outage_customer_notice';
+
+    /**
+     * v0.10.4 (perbaikan) — tahap UPDATED (estimasi ETA diperbarui) dan RESOLVED
+     * (perbaikan selesai) notifikasi gangguan ke pelanggan. Dipisah jadi event
+     * sendiri (keputusan Agung) supaya teks tiap tahap dikelola di halaman
+     * Template WA Gateway seperti event pelanggan lain. Keduanya di luar
+     * autoEvents() (kelas urgent, sama OutageCustomerNotice). Variabel disuplai
+     * OutageCustomerNotifier: {customer_name} {region} {eta} {company_name}
+     * {cs_number} (resolved tanpa {eta}).
+     */
+    case OutageCustomerNoticeUpdated = 'outage_customer_notice_updated';
+
+    case OutageCustomerNoticeResolved = 'outage_customer_notice_resolved';
+
     public function label(): string
     {
         return match ($this) {
@@ -218,6 +250,39 @@ enum WhatsappEventType: string
             self::InvoiceIssued => 'Tagihan Terbit (PDF ke Pelanggan)',
             self::OnuProvisioningFailed => 'Provisioning OLT/ONU Gagal (Grup/Admin)',
             self::OutageGroupAlert => 'Gangguan Massal (Grup Teknisi)',
+            self::OutageCustomerNotice => 'Gangguan — Perbaikan dimulai',
+            self::OutageCustomerNoticeUpdated => 'Gangguan — Estimasi diperbarui',
+            self::OutageCustomerNoticeResolved => 'Gangguan — Perbaikan selesai',
+        };
+    }
+
+    /**
+     * v0.10.4 — kelompok tampilan di halaman Template WA Gateway. Event notif
+     * gangguan ke pelanggan dikelompokkan "Gangguan"; sisanya "Umum".
+     */
+    public function templateGroup(): string
+    {
+        return match ($this) {
+            self::OutageCustomerNotice,
+            self::OutageCustomerNoticeUpdated,
+            self::OutageCustomerNoticeResolved => 'Gangguan',
+            default => 'Umum',
+        };
+    }
+
+    /**
+     * Placeholder yang tersedia untuk ditampilkan ke admin di editor template.
+     * Fokus v0.10.4: event gangguan ke pelanggan. [] = tidak ada hint khusus.
+     *
+     * @return list<string>
+     */
+    public function templatePlaceholders(): array
+    {
+        return match ($this) {
+            self::OutageCustomerNotice,
+            self::OutageCustomerNoticeUpdated => ['{customer_name}', '{region}', '{eta}', '{company_name}', '{cs_number}'],
+            self::OutageCustomerNoticeResolved => ['{customer_name}', '{region}', '{company_name}', '{cs_number}'],
+            default => [],
         };
     }
 }

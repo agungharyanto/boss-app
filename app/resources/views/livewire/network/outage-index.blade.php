@@ -103,6 +103,43 @@
                     @endcan
                 </div>
             </div>
+
+            {{-- v0.10.4 — Notif pelanggan per tahap --}}
+            @if ($customerNotices->isNotEmpty())
+                <div class="mt-4 border-t pt-3">
+                    <h3 class="text-sm font-semibold mb-2">Notif Pelanggan</h3>
+                    @php
+                        $stageLabels = ['started' => 'Perbaikan (started)', 'updated' => 'Update ETA (updated)', 'resolved' => 'Selesai (resolved)'];
+                    @endphp
+                    <div class="grid gap-3 md:grid-cols-3">
+                        @foreach ($stageLabels as $stageKey => $stageLabel)
+                            @php $rows = $customerNotices[$stageKey] ?? collect(); @endphp
+                            <div class="border rounded-md p-2">
+                                <div class="text-xs font-medium text-gray-700 mb-1">{{ $stageLabel }}</div>
+                                @if ($rows->isEmpty())
+                                    <div class="text-xs text-gray-400">—</div>
+                                @else
+                                    <div class="text-xs text-gray-600 mb-1">
+                                        {{ $rows->where('decision', 'sent')->count() }} terkirim ·
+                                        {{ $rows->where('decision', 'simulated')->count() }} simulasi ·
+                                        {{ $rows->where('decision', 'skipped')->count() }} dilewati
+                                    </div>
+                                    <div class="space-y-0.5 max-h-40 overflow-auto">
+                                        @foreach ($rows as $n)
+                                            <div class="text-xs flex items-center justify-between gap-2" wire:key="notif-{{ $n->id }}">
+                                                <span class="truncate">{{ $n->customer?->name ?? 'Pelanggan #'.$n->customer_id }}@if($n->is_test) <span class="text-amber-600">(uji)</span>@endif</span>
+                                                <span class="shrink-0 {{ $n->decision === 'sent' ? 'text-green-600' : ($n->decision === 'simulated' ? 'text-blue-600' : 'text-gray-500') }}">
+                                                    {{ $n->decision }}@if($n->reason) · {{ $n->reason }}@endif
+                                                </span>
+                                            </div>
+                                        @endforeach
+                                    </div>
+                                @endif
+                            </div>
+                        @endforeach
+                    </div>
+                </div>
+            @endif
         </div>
     @endif
 
@@ -148,7 +185,7 @@
                 ['key' => 'check', 'title' => 'Verifikasi PPPoE', 'desc' => 'radacct down, VLAN 9 hidup — menunggu pembacaan modem.'],
                 ['key' => 'issue', 'title' => 'Terverifikasi bermasalah', 'desc' => 'Modem terverifikasi tidak tersambung.'],
                 ['key' => 'external', 'title' => 'Online di luar boss-radius', 'desc' => 'Modem Connected walau radacct down (mis. MixRadius) — tidak perlu aksi.'],
-                ['key' => 'manual', 'title' => 'Perlu tindakan manual', 'desc' => 'Di luar kuasa self-check otomatis.'],
+                ['key' => 'manual', 'title' => 'PPPoE tidak terpantau (VLAN 9 hidup)', 'desc' => 'Auth di luar boss-radius (x86/MixRadius) — internet jalan via jalur lain, TIDAK perlu tindakan. Antrean "perlu tindakan manual" hanya untuk pelanggan boss-radius.'],
             ];
         @endphp
         <div class="space-y-4">

@@ -3,8 +3,16 @@
 namespace App\Livewire\Staff;
 
 use App\Enums\ReferrerType;
+use App\Models\Customer;
+use App\Models\RegDistrict;
+use App\Models\RegRegency;
+use App\Models\RegVillage;
+use App\Models\ServiceRegion;
+use App\Models\Technician;
 use App\Models\User;
+use App\Services\Network\Outage\RegionLookupService;
 use App\Services\StaffService;
+use App\Support\Address\RegionCode;
 use App\Support\WhatsappPhone;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Validation\Rule;
@@ -79,6 +87,19 @@ class StaffIndex extends Component
     public bool $wantsReferrer = false;
 
     public string $referrerType = '';
+
+    /**
+     * v0.10.6 (revisi) — KODE kelurahan area kerja teknisi (dipakai v0.10.7
+     * untuk pencocokan tiket). Hanya relevan untuk role 'teknisi'.
+     *
+     * @var array<string>
+     */
+    public array $selectedVillageCodes = [];
+
+    /** @var array<string> */
+    public array $editVillageCodes = [];
+
+    public string $villageSearch = '';
 
     /**
      * Shown exactly once right after a staff account is created — never
@@ -209,10 +230,16 @@ class StaffIndex extends Component
             }
         }
 
+        // v0.10.6 — sinkron wilayah bila teknisi (baris technicians sudah
+        // dibuat StaffService::syncTechnicianStatus di dalam create()).
+        if ($this->role === StaffService::TECHNICIAN_ROLE) {
+            $service->syncTechnicianVillages($result['user'], $this->selectedVillageCodes);
+        }
+
         $this->generatedPassword = $result['generated_password'];
         $this->generatedPasswordForName = $result['user']->name;
 
-        $this->reset(['name', 'email', 'phone', 'role', 'showCreateForm', 'wantsReferrer', 'referrerType']);
+        $this->reset(['name', 'email', 'phone', 'role', 'showCreateForm', 'wantsReferrer', 'referrerType', 'selectedVillageCodes', 'villageSearch']);
     }
 
     public function edit(int $userId): void
@@ -225,11 +252,28 @@ class StaffIndex extends Component
         $this->editEmail = $user->email;
         $this->editPhone = $user->phone ?? '';
         $this->editRole = $user->roles->first()?->name ?? '';
+        // v0.10.6 (revisi) — kode kelurahan area kerja teknisi saat ini.
+        $technician = Technician::withoutGlobalScopes()->where('user_id', $user->id)->first();
+        $this->editVillageCodes = $technician !== null
+            ? $technician->villages()->pluck('reg_villages.code')->all()
+            : [];
     }
 
     public function cancelEdit(): void
     {
-        $this->reset(['editingUserId', 'editName', 'editEmail', 'editPhone', 'editRole']);
+        $this->reset(['editingUserId', 'editName', 'editEmail', 'editPhone', 'editRole', 'editVillageCodes', 'villageSearch']);
+    }
+
+    /** v0.10.6 — tambah kelurahan ke pilihan (dari pencarian). */
+    public function addVillage(string $code, bool $editing = false): void
+    {
+        $prop = $editing ? 'editVillageCodes' : 'selectedVillageCodes';
+        $codes = $this->{$prop};
+        if (! in_array($code, $codes, true)) {
+            $codes[] = $code;
+            $this->{$prop} = $codes;
+        }
+        $this->villageSearch = '';
     }
 
     public function updateStaff(StaffService $service): void
@@ -253,6 +297,12 @@ class StaffIndex extends Component
             'phone' => $this->editPhone,
             'role' => $this->editRole,
         ]);
+
+        // v0.10.6 — sinkron wilayah bila teknisi (role bisa baru saja berubah
+        // jadi teknisi; syncTechnicianStatus di update() sudah membuat barisnya).
+        if ($this->editRole === StaffService::TECHNICIAN_ROLE) {
+            $service->syncTechnicianVillages($user->fresh(), $this->editVillageCodes);
+        }
 
         $this->cancelEdit();
     }
@@ -363,13 +413,113 @@ class StaffIndex extends Component
             ->orderBy('name')
             ->paginate(15);
 
+        // v0.10.6 (revisi) — kolom "Wilayah": ringkas jumlah kelurahan per
+        // teknisi (mis. "Kedungreja +4").
+        $tenantId = auth()->user()->tenant_id;
+        $techByUser = Technician::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->whereIn('user_id', $staff->pluck('id'))
+            ->with('villages:code,name')
+            ->get()
+            ->keyBy('user_id');
+        $villagesByUser = $staff->mapWithKeys(fn ($u) => [
+            $u->id => ($techByUser->get($u->id)?->villages->pluck('name')->all()) ?? [],
+        ]);
+
+        // Opsi checkbox untuk form teknisi: kelurahan yang dipakai alamat
+        // pemasangan pelanggan + yang sedang dipilih, dikelompokkan per kec.
+        $formCodes = array_values(array_unique(array_merge(
+            $this->editingUserId !== null ? $this->editVillageCodes : $this->selectedVillageCodes,
+        )));
+        $editingNow = $this->editingUserId !== null;
+
         return view('livewire.staff.staff-index', [
             'staff' => $staff,
             'roles' => Role::orderBy('name')->pluck('name'),
             'canManage' => auth()->user()->can('create', User::class),
             'referrerEligibleRoles' => self::REFERRER_ELIGIBLE_ROLES,
             'referrerTypes' => ReferrerType::cases(),
+            'technicianRole' => StaffService::TECHNICIAN_ROLE,
+            'villagesByUser' => $villagesByUser,
+            // v0.10.6 (revisi) — opsi kelurahan + grup Wilayah Layanan + cari.
+            'villageGroups' => $this->villageOptionsGrouped($tenantId, $formCodes),
+            'serviceRegionGroups' => $this->serviceRegionBulkGroups($tenantId),
+            'villageSearchResults' => RegionCode::normalize($this->villageSearch) !== '' && mb_strlen(RegionCode::normalize($this->villageSearch)) >= 3
+                ? app(RegionLookupService::class)->searchVillages($this->villageSearch)
+                : collect(),
+            'editingNow' => $editingNow,
         ]);
+    }
+
+    /**
+     * Opsi kelurahan untuk form teknisi: union kelurahan yang dipakai alamat
+     * pemasangan pelanggan tenant + kode yang sedang dipilih. Dikelompokkan per
+     * kecamatan (label "Kec. Y · Kab. Z"), tiap item {code, name}.
+     *
+     * @param  array<string>  $extraCodes
+     * @return array<string, array{district_label: string, villages: array<int, array{code: string, name: string}>}>
+     */
+    private function villageOptionsGrouped(int $tenantId, array $extraCodes): array
+    {
+        $codes = Customer::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->whereNotNull('install_village_code')
+            ->distinct()
+            ->pluck('install_village_code')
+            ->all();
+        $codes = array_values(array_unique(array_merge($codes, $extraCodes)));
+        if ($codes === []) {
+            return [];
+        }
+
+        $villages = RegVillage::whereIn('code', $codes)->orderBy('name')->get();
+        $districtCodes = $villages->pluck('district_code')->unique()->values()->all();
+        $districts = RegDistrict::whereIn('code', $districtCodes)->get()->keyBy('code');
+        $regencies = RegRegency::whereIn('code', $districts->pluck('regency_code')->unique())->get()->keyBy('code');
+
+        $groups = [];
+        foreach ($villages as $v) {
+            $d = $districts->get($v->district_code);
+            $r = $d !== null ? $regencies->get($d->regency_code) : null;
+            $label = 'Kec. '.($d?->name ?? '?').($r !== null ? ' · '.$r->name : '');
+            $groups[$v->district_code] ??= ['district_label' => $label, 'villages' => []];
+            $groups[$v->district_code]['villages'][] = ['code' => $v->code, 'name' => $v->name];
+        }
+        ksort($groups);
+
+        return $groups;
+    }
+
+    /**
+     * Grup Wilayah Layanan + kode kelurahannya (untuk tombol "centang semua").
+     *
+     * @return array<int, array{id: int, name: string, codes: array<string>}>
+     */
+    private function serviceRegionBulkGroups(int $tenantId): array
+    {
+        return ServiceRegion::where('tenant_id', $tenantId)->with('villages:id,service_region_id,village_code')->orderBy('name')->get()
+            ->map(fn (ServiceRegion $r) => [
+                'id' => $r->id,
+                'name' => $r->name,
+                'codes' => $r->villages->pluck('village_code')->filter()->values()->all(),
+            ])->all();
+    }
+
+    /** v0.10.6 — centang semua kelurahan sebuah Wilayah Layanan (bulk). */
+    public function addRegionVillages(int $regionId, bool $editing = false): void
+    {
+        $region = ServiceRegion::where('tenant_id', auth()->user()->tenant_id)->with('villages:id,service_region_id,village_code')->find($regionId);
+        if ($region === null) {
+            return;
+        }
+        $prop = $editing ? 'editVillageCodes' : 'selectedVillageCodes';
+        $codes = $this->{$prop};
+        foreach ($region->villages->pluck('village_code')->filter() as $code) {
+            if (! in_array($code, $codes, true)) {
+                $codes[] = $code;
+            }
+        }
+        $this->{$prop} = $codes;
     }
 
     public function validationAttributes(): array

@@ -212,6 +212,9 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
         // v0.16.0 Langkah 12 — manual coordinate bind. BEFORE the
         // /customers/{customer} wildcard so the literal segment isn't swallowed.
         Route::get('/customers/lengkapi-koordinat', CustomerCoordinateFill::class)->name('customers.coordinates');
+        // v0.10.6 (revisi) — alat seragamkan alamat (parse lama → kode resmi).
+        // Sebelum wildcard /customers/{customer}.
+        Route::get('/customers/seragamkan-alamat', \App\Livewire\Customers\AddressStandardization::class)->name('customers.address-standardization');
         Route::get('/customers/{customer}', CustomerShow::class)->name('customers.show');
 
         Route::get('/reseller-package-pricing', PackagePricingIndex::class)->name('reseller-package-pricing.index');
@@ -415,6 +418,8 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
     // v0.10.5 — detail insiden/tiket per kode (link dari pesan grup tiket).
     Route::get('/outage/{code}', OutageIndex::class)->name('outage.show');
     Route::get('/settings/outage', OutageSettings::class)->name('settings.outage');
+    // v0.10.6 — master Wilayah Layanan.
+    Route::get('/settings/service-regions', \App\Livewire\Settings\ServiceRegions::class)->name('settings.service-regions');
 });
 
 // v0.9.2 — Referrer self-service portal, deliberately its own route group

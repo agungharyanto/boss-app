@@ -62,6 +62,58 @@
                 </button>
             @endif
         @endif
+
+        {{-- v0.10.6 (revisi) — Alamat (kelurahan resmi) --}}
+        <div class="mt-4 border-t pt-3">
+            <div class="flex items-center justify-between mb-1">
+                <div class="font-medium text-sm">Alamat</div>
+                @if ($customer->install_address_needs_review)
+                    <span class="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-800">perlu dicek</span>
+                @endif
+            </div>
+            @if ($editingInstall)
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-xs text-gray-600 mb-1">Wilayah KTP (resmi)</label>
+                        <livewire:address.region-picker wire:model.live="ktpVillageCode" :key="'cs-ktp-'.$customer->id" />
+                        @error('ktpVillageCode') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+                    </div>
+                    <label class="inline-flex items-center gap-2 text-sm">
+                        <input type="checkbox" wire:model.live="installSameAsKtp" class="rounded border-gray-300"> Alamat pemasangan sama dengan KTP
+                    </label>
+                    @unless ($installSameAsKtp)
+                        <textarea wire:model="installAddressDetail" rows="2" placeholder="Alamat lengkap pemasangan (jalan/RT/RW/patokan)" class="block w-full rounded-md border-gray-300 text-sm"></textarea>
+                        <div>
+                            <label class="block text-xs text-gray-600 mb-1">Wilayah pemasangan (resmi)</label>
+                            <livewire:address.region-picker wire:model.live="installVillageCode" :key="'cs-inst-'.$customer->id" />
+                            @error('installVillageCode') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+                        </div>
+                    @endunless
+                    <div class="flex gap-2">
+                        <button wire:click="updateInstallAddress" class="px-3 py-1 bg-primary text-white rounded-md text-sm">Simpan</button>
+                        <button wire:click="$set('editingInstall', false)" class="px-3 py-1 bg-gray-200 rounded-md text-sm">Batal</button>
+                    </div>
+                </div>
+            @else
+                <dl class="grid grid-cols-2 gap-2 text-sm">
+                    <dt class="text-gray-500">Kelurahan KTP</dt>
+                    <dd class="text-gray-800">{{ $ktpVillageLabel ?? '—' }}</dd>
+                    <dt class="text-gray-500">Pemasangan</dt>
+                    <dd class="text-gray-800">{{ $customer->install_same_as_ktp ? 'Sama dengan KTP' : 'Berbeda dari KTP' }}</dd>
+                    @unless ($customer->install_same_as_ktp)
+                        <dt class="text-gray-500">Detail pemasangan</dt>
+                        <dd class="text-gray-800">{{ $customer->install_address_detail ?: '—' }}</dd>
+                    @endunless
+                    <dt class="text-gray-500">Kelurahan pemasangan</dt>
+                    <dd class="text-gray-800">{{ $installVillageLabel ?? 'Belum di-set (perlu diseragamkan)' }}</dd>
+                    <dt class="text-gray-500">Wilayah Layanan</dt>
+                    <dd class="text-gray-800">{{ $resolvedRegion?->name ?? 'Tidak diketahui' }}</dd>
+                </dl>
+                @if ($canManage)
+                    <button wire:click="startEditingInstall" class="mt-2 text-sm text-primary hover:underline">Edit alamat</button>
+                @endif
+            @endif
+        </div>
     </div>
 
     {{-- Notifikasi Otomatis WA (v0.28.1 T1 — opt-out per pelanggan) --}}

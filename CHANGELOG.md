@@ -3,6 +3,53 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.6 — Outage Engine: Alamat Bertingkat Resmi + Wilayah Kerja Teknisi per Kelurahan
+
+Alamat diseragamkan dengan pilihan bertingkat resmi Kemendagri
+(Provinsi → Kabupaten/Kota → Kecamatan → Kelurahan/Desa) untuk alamat KTP dan
+Pemasangan; wilayah kerja teknisi per kode kelurahan (dasar @mention v0.10.7).
+Diuji Agung lewat UI/HP dan disetujui; merged `develop`→`main`, tagged
+`v0.10.6` (2026-12-08).
+
+- **Data wilayah resmi:** sumber [`cahyadsn/wilayah`](https://github.com/cahyadsn/wilayah)
+  (`db/wilayah.sql`), **lisensi MIT** (`Copyright (c) 2017-2025 Cahya DSN`),
+  Kepmendagri 2025 — 38 provinsi, **514 kab/kota, 7.285 kecamatan, 83.762
+  kelurahan/desa (91.599 baris)**. Disimpan sebagai `app/database/seeders/data/
+  wilayah.csv` + README provenance; `WilayahSeeder` idempoten (upsert by kode).
+  **Aplikasi tidak memanggil API luar saat runtime.** Tabel referensi
+  `reg_provinces`/`reg_regencies`/`reg_districts`/`reg_villages` (kode berpola
+  titik sebagai PK; kedalaman titik = tingkat).
+- **Alamat terstruktur:** `customers.ktp_village_code` + `install_village_code`
+  (kode kelurahan resmi). Teks "Alamat lengkap" KTP = `customers.address`
+  (kolom lama, TIDAK pernah diubah); detail pemasangan = `install_address_detail`.
+  Checkbox "Sama dengan alamat KTP" menyalin kode. Kolom teks parse lama
+  (`install_village`/`install_district`/`install_regency`) dipertahankan sbg
+  sumber alat Seragamkan (read-only).
+- **`RegionPicker`** (Livewire `#[Modelable]`): cascade Provinsi→Kab→Kec→Kel
+  dengan pencarian lompat ke kelurahan mana pun, default Jawa Tengah/Cilacap.
+  Dipakai di Registrasi Pelanggan (KTP + Pemasangan), Detail/Edit Pelanggan.
+  **API registrasi** menerima `ktp_village_code`/`install_village_code`
+  (opsional → kompatibel mundur).
+- **Wilayah kerja teknisi per kelurahan:** tabel `technician_villages` (kode
+  kelurahan) = kunci pencocokan tiket (v0.10.7). Manajemen Staff (role teknisi):
+  checkbox kelurahan dikelompokkan per kecamatan (label sampai kabupaten) +
+  pencarian tambah + centang massal via Wilayah Layanan; kolom ringkas "Kel +N".
+- **Wilayah Layanan** jadi PENGELOMPOKAN kelurahan resmi (kode), bukan teks —
+  untuk label pesan WA + centang massal teknisi. `service_region_villages`
+  dapat kolom `village_code`.
+- **Alat "Seragamkan Alamat"** (`/customers/seragamkan-alamat`, admin-tier):
+  petakan nilai desa parse lama (teks) → kode kelurahan resmi massal, dengan
+  saran otomatis (prioritas Kab. Cilacap). `customers.address` tidak diubah;
+  pelanggan dilindungi (34/571/572/573) dikecualikan.
+- **Resolver/lokasi berbasis kode:** `CustomerRegionResolver` (kode kelurahan
+  pemasangan → teknisi via `technician_villages` + grup Wilayah Layanan untuk
+  label); `IncidentLocationService` memakai kode kelurahan pemasangan untuk
+  label wilayah. Daftar Pelanggan: filter Wilayah (via kode) + "Alamat perlu
+  dicek".
+- **Backfill parse lama** (`customers:backfill-install-address`, v0.10.6 awal):
+  mengisi kolom teks parse + `needs_review=true` dari alamat KTP — sumber alat
+  Seragamkan.
+
 ## v0.10.5 — Outage Engine: Pertanyaan Dua Arah ke Pelanggan + Tiket Minimal
 
 Pertanyaan dua arah ke pelanggan terdampak gangguan (balas angka 1-4 / kata

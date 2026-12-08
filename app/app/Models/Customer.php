@@ -57,6 +57,18 @@ class Customer extends Model
         // pon_interface/onu_id/sn), HANYA relevan is_test_fixture=true.
         // Lihat App\Services\Network\TestCredentialSyncService.
         'test_onu_metadata',
+        // v0.10.6 — alamat PEMASANGAN terstruktur (address = KTP, tak diubah).
+        'install_same_as_ktp',
+        'install_address_detail',
+        'install_village',
+        'install_village_normalized',
+        'install_district',
+        'install_regency',
+        'install_address_needs_review',
+        'install_address_updated_at',
+        // v0.10.6 (revisi) — alamat pakai KODE kelurahan resmi (reg_villages).
+        'ktp_village_code',
+        'install_village_code',
     ];
 
     protected function casts(): array
@@ -73,6 +85,9 @@ class Customer extends Model
             'referral_locked' => 'boolean',
             'is_test_fixture' => 'boolean',
             'test_onu_metadata' => 'array',
+            'install_same_as_ktp' => 'boolean',
+            'install_address_needs_review' => 'boolean',
+            'install_address_updated_at' => 'datetime',
         ];
     }
 
@@ -157,6 +172,17 @@ class Customer extends Model
     public function reseller(): BelongsTo
     {
         return $this->belongsTo(Reseller::class);
+    }
+
+    // v0.10.6 (revisi) — kelurahan resmi KTP / pemasangan (kode → reg_villages).
+    public function ktpVillage(): BelongsTo
+    {
+        return $this->belongsTo(RegVillage::class, 'ktp_village_code', 'code');
+    }
+
+    public function installVillage(): BelongsTo
+    {
+        return $this->belongsTo(RegVillage::class, 'install_village_code', 'code');
     }
 
     public function commissionLedgerEntries(): HasMany

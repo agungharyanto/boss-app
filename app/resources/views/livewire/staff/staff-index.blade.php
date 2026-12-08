@@ -100,6 +100,11 @@
                 @error('role') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
             </div>
 
+            {{-- v0.10.6 (revisi) — wilayah kerja teknisi per kelurahan --}}
+            @if ($role === $technicianRole)
+                @include('livewire.staff.partials.village-picker', ['selectedProp' => 'selectedVillageCodes', 'editing' => false])
+            @endif
+
             @if ($this->referrerCheckboxVisible())
                 <div class="p-3 border border-primary/30 bg-primary/5 rounded-md space-y-3">
                     <label class="flex items-center gap-2 text-sm text-gray-700">
@@ -150,6 +155,7 @@
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Email') }}</th>
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('HP') }}</th>
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Role') }}</th>
+                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Wilayah') }}</th>
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Status') }}</th>
                     <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Referrer?') }}</th>
                     <th class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase">{{ __('Aksi') }}</th>
@@ -159,7 +165,7 @@
                 @forelse ($staff as $member)
                     <tr wire:key="staff-{{ $member->id }}">
                         @if ($editingUserId === $member->id)
-                            <td colspan="7" class="px-4 py-3">
+                            <td colspan="8" class="px-4 py-3">
                                 <form wire:submit="updateStaff" class="grid grid-cols-1 md:grid-cols-5 gap-3 items-start">
                                     <div>
                                         <input type="text" wire:model="editName" placeholder="{{ __('Nama') }}" class="block w-full rounded-md border-gray-300 shadow-sm text-sm">
@@ -184,6 +190,12 @@
                                         <button type="submit" class="text-sm px-3 py-1.5 bg-green-600 text-white rounded-md hover:bg-green-700">{{ __('Simpan') }}</button>
                                         <button type="button" wire:click="cancelEdit" class="text-sm px-3 py-1.5 border border-gray-300 rounded-md hover:bg-gray-50">{{ __('Batal') }}</button>
                                     </div>
+                                    {{-- v0.10.6 (revisi) — wilayah kerja teknisi per kelurahan --}}
+                                    @if ($editRole === $technicianRole)
+                                        <div class="md:col-span-5">
+                                            @include('livewire.staff.partials.village-picker', ['selectedProp' => 'editVillageCodes', 'editing' => true])
+                                        </div>
+                                    @endif
                                 </form>
                             </td>
                         @else
@@ -191,6 +203,16 @@
                             <td class="px-4 py-2 text-sm text-gray-600">{{ $member->email ?? '—' }}</td>
                             <td class="px-4 py-2 text-sm text-gray-600">{{ $member->phone }}</td>
                             <td class="px-4 py-2 text-sm text-gray-600">{{ $member->roles->first()?->name ?? '—' }}</td>
+                            <td class="px-4 py-2 text-xs text-gray-600">
+                                @php($vw = $villagesByUser[$member->id] ?? [])
+                                @if (count($vw) === 0)
+                                    —
+                                @elseif (count($vw) <= 2)
+                                    {{ implode(', ', $vw) }}
+                                @else
+                                    {{ $vw[0] }} +{{ count($vw) - 1 }}
+                                @endif
+                            </td>
                             <td class="px-4 py-2 text-sm">
                                 <span class="px-2 py-0.5 rounded-full text-xs {{ $member->is_disabled ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700' }}">
                                     {{ $member->is_disabled ? __('Disabled') : __('Enabled') }}
@@ -230,7 +252,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="7" class="px-4 py-6 text-center text-sm text-gray-500">
+                        <td colspan="8" class="px-4 py-6 text-center text-sm text-gray-500">
                             {{ __('Belum ada staff.') }}
                         </td>
                     </tr>

@@ -11038,5 +11038,55 @@ link https) & disetujui.
 - Pesan grup teknisi masih disusun sistem (belum lewat template WA).
 - Insiden simulasi "Teknisi Uji" pada G0242 (ack dari simulasi webhook saya sendiri) — tercatat sebagai
   penyimpangan uji.
-- v0.10.6 = utas reply/quote per tiket + penugasan teknisi per wilayah (@mention, fallback semua teknisi aktif)
-  + ringkasan bila banyak tiket. v0.10.7 = laporan cakupan + regresi penuh + tutup cluster v0.10.0.
+- v0.10.7 = utas reply/quote per tiket/insiden + @mention teknisi sesuai KODE kelurahan pemasangan (fallback
+  semua teknisi aktif) + K3 (tolak perintah dari non-ditugaskan, admin override) + K4 (ringkasan > 5 tiket /
+  5 menit) + K5 (minta kode bila > 1 tiket terbuka) — TANPA VLAN. v0.10.8 = laporan cakupan + regresi penuh +
+  tutup cluster v0.10.0.
+
+## Outage Engine — Alamat Bertingkat Resmi + Wilayah Kerja Teknisi per Kelurahan (v0.10.6)
+
+Sub-versi keenam cluster Outage. Alamat KTP & Pemasangan pakai pilihan bertingkat resmi Kemendagri
+(Provinsi → Kab/Kota → Kecamatan → Kelurahan/Desa); wilayah kerja teknisi per KODE kelurahan (dasar
+@mention v0.10.7). Diuji Agung lewat UI/HP & disetujui; merged `develop`→`main`, tagged `v0.10.6`
+(2026-12-08).
+
+**Data wilayah resmi — lokal, JANGAN panggil API luar saat runtime.** Sumber `cahyadsn/wilayah`
+(`db/wilayah.sql`, **MIT**, `Copyright (c) 2017-2025 Cahya DSN`, Kepmendagri 2025 — 38 provinsi, 91.599
+baris). Disimpan `app/database/seeders/data/wilayah.csv` + `data/README.md` (provenance + cara regen).
+`WilayahSeeder` idempoten (upsert by kode). **Memperbarui data wilayah = ganti CSV lalu jalankan seeder**
+(konverter sekali-pakai `storage/app/parse-wilayah.php`, gitignored, mengubah SQL dump MySQL → CSV; nama
+di-escape `''` SQL-standar, bukan `\'`). Tabel `reg_provinces`/`reg_regencies`/`reg_districts`/`reg_villages`
+NASIONAL (bukan per-tenant), kode berpola titik sbg PK, kedalaman titik = tingkat, induk = kode tanpa segmen
+terakhir (`App\Support\Address\RegionCode`).
+
+**GOTCHA — pencocokan wilayah WAJIB pakai KODE kelurahan resmi, BUKAN nama.** Ada banyak kelurahan bernama
+sama di kecamatan/kabupaten berbeda (mis. **Bulupayung** ada di Kec. Kesugihan DAN Kec. Patimuan; **Kaliwungu**
+muncul belasan kali di Cilacap saja). Pencocokan tiket→teknisi (v0.10.7), grup Wilayah Layanan, dan resolver
+semua memakai `install_village_code` (kode), bukan teks. Label tampilan selalu lengkap "Kel. X · Kec. Y ·
+Kab. Z" (`RegionLookupService::labelFor`) agar nama kembar bisa dibedakan.
+
+**`customers.address` = teks "Alamat lengkap" KTP lama — JANGAN diubah.** Alamat terstruktur ditambahkan
+sbg kolom kode: `ktp_village_code` (kolom customers langsung) + `install_village_code` (lewat
+`CustomerInstallAddressService`; `install_same_as_ktp` → salin kode KTP). Kolom teks parse lama
+`install_village`/`_normalized`/`install_district`/`install_regency` DIPERTAHANKAN read-only sbg sumber alat
+**Seragamkan Alamat** (`/customers/seragamkan-alamat`) yang memetakannya → kode resmi massal (saran otomatis
+prioritas Cilacap; pelanggan dilindungi 34/571/572/573 dikecualikan).
+
+**`RegionPicker`** (Livewire `#[Modelable]`, keluarannya KODE kelurahan) dipakai 2 instance di Registrasi
+(KTP + Pemasangan) & Detail Pelanggan; default Jateng(33)/Cilacap(33.01). **Form web wajib `ktpVillageCode`**;
+API registrasi menerima `ktp_village_code`/`install_village_code` opsional (kompatibel mundur — tanpa kode =
+`install_same_as_ktp` default). Test E2E yang registrasi via form WAJIB seed ≥1 `reg_villages` + set
+`ktpVillageCode` (lihat `RegisterCustomerLivewireTest`/`WorkOrderPsbEndToEndTest`).
+
+**Area kerja teknisi = `technician_villages` (kode kelurahan), BUKAN `technician_service_regions`.** Pivot
+lama `technician_service_regions` DIBIARKAN (kosong, tak dipakai — hapus kelak). `Technician::villages()`
+= belongsToMany ke `RegVillage` (relatedKey `code`). `StaffService::syncTechnicianVillages()` sumber tunggal.
+`CustomerRegionResolver::techniciansForCustomer()` = teknisi aktif yang `technician_villages`-nya memuat
+`install_village_code` pelanggan. `Collection[$key]` melempar bila absen → selalu `->get($key)` untuk map
+hasil `pluck`/`keyBy` (bug nyata ditemukan 2×: StaffIndex `regionsByUser`, IncidentLocation.normByRegion).
+
+**Backlog v0.10.6:** hapus pivot `technician_service_regions` lama; hapus kolom teks parse lama
+(`install_village`/`_normalized`/`install_district`/`install_regency`) setelah semua pelanggan terseragamkan;
+~170-180 pelanggan tanpa `install_village_code` (sisa saat tutup — diisi bertahap via Detail/Seragamkan);
+pembaruan berkala data Kemendagri (ganti CSV + seed); filter kelurahan level-individual di Daftar Pelanggan
+(saat ini filter per-grup Wilayah Layanan + "perlu dicek").

@@ -15,6 +15,7 @@ class ServiceRegionVillage extends Model
     protected $fillable = [
         'tenant_id',
         'service_region_id',
+        'village_code',
         'village_name',
         'village_name_normalized',
         'district_name',
@@ -23,5 +24,11 @@ class ServiceRegionVillage extends Model
     public function region(): BelongsTo
     {
         return $this->belongsTo(ServiceRegion::class, 'service_region_id');
+    }
+
+    // v0.10.6 (revisi) — kelurahan resmi yang dirujuk (kode).
+    public function village(): BelongsTo
+    {
+        return $this->belongsTo(RegVillage::class, 'village_code', 'code');
     }
 }

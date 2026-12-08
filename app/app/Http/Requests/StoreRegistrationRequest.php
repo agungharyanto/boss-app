@@ -63,13 +63,12 @@ class StoreRegistrationRequest extends FormRequest
             'device_monthly_rent' => ['nullable', 'numeric', 'min:0'],
             'device_purchase_price' => ['nullable', 'numeric', 'min:0'],
             'paid_in_field' => ['nullable', 'boolean'],
-            // v0.10.6 — Alamat Pemasangan (opsional, kompatibel mundur). Desa
-            // wajib bila install_same_as_ktp=false.
+            // v0.10.6 (revisi) — alamat pakai KODE kelurahan resmi (opsional,
+            // kompatibel mundur). Kode pemasangan wajib bila beda dari KTP.
+            'ktp_village_code' => ['nullable', 'string', 'exists:reg_villages,code'],
             'install_same_as_ktp' => ['nullable', 'boolean'],
             'install_address_detail' => ['nullable', 'string'],
-            'install_village' => ['nullable', 'string', 'max:255', 'required_if:install_same_as_ktp,false'],
-            'install_district' => ['nullable', 'string', 'max:255'],
-            'install_regency' => ['nullable', 'string', 'max:255'],
+            'install_village_code' => ['nullable', 'string', 'exists:reg_villages,code', 'required_if:install_same_as_ktp,false'],
         ];
     }
 

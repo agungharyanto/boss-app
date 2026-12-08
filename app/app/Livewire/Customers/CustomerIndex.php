@@ -447,16 +447,17 @@ class CustomerIndex extends Component
                     ->orWhereRaw('LOWER(COALESCE(cid, \'\')) LIKE ?', [$needle]);
             }))
             ->when($this->statusFilter, fn ($query) => $query->where('status', $this->statusFilter))
-            // v0.10.6 — filter Wilayah: desa pemasangan ter-normalisasi masuk
-            // daftar desa wilayah terpilih.
+            // v0.10.6 (revisi) — filter Wilayah: kode kelurahan pemasangan masuk
+            // daftar kelurahan (kode) wilayah terpilih.
             ->when($this->regionFilter !== '', fn ($query) => $query->whereIn(
-                'install_village_normalized',
+                'install_village_code',
                 ServiceRegionVillage::where('tenant_id', auth()->user()->tenant_id)
                     ->where('service_region_id', (int) $this->regionFilter)
-                    ->pluck('village_name_normalized')
+                    ->whereNotNull('village_code')
+                    ->pluck('village_code')
             ))
             ->when($this->needsReviewFilter, fn ($query) => $query->where('install_address_needs_review', true))
-            ->with('pppPackage:id,name')
+            ->with(['pppPackage:id,name', 'installVillage:code,name'])
             ->latest()
             ->paginate(15);
 

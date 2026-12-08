@@ -3,14 +3,16 @@
 namespace App\Services\Network\Outage;
 
 use App\Models\Customer;
+use App\Models\RegVillage;
 use App\Models\ServiceRegion;
 use App\Models\ServiceRegionVillage;
-use App\Support\Address\AddressParser;
 use Illuminate\Support\Collection;
 
 /**
- * v0.10.6 — CRUD master "Wilayah Layanan" + desa yang di-cover. Aturan utama:
- * SATU desa (ternormalisasi) hanya boleh milik SATU wilayah per tenant.
+ * v0.10.6 (revisi) — CRUD grup "Wilayah Layanan" sebagai PENGELOMPOKAN
+ * kelurahan RESMI (kode reg_villages), bukan teks bebas. Dipakai untuk label
+ * pesan WA + centang massal kelurahan di form teknisi. Satu kode kelurahan
+ * hanya boleh milik satu grup per tenant.
  */
 class ServiceRegionService
 {
@@ -41,57 +43,43 @@ class ServiceRegionService
 
     public function deleteRegion(ServiceRegion $region): void
     {
-        // Desa & pivot teknisi ikut terhapus via cascade FK.
-        $region->delete();
+        $region->delete(); // desa & pivot ikut cascade.
     }
 
     /**
-     * Tambah banyak desa sekaligus (dipisah koma/baris). Mengembalikan ringkasan
-     * {added, skipped_existing_here, rejected}. Desa yang sudah di wilayah LAIN
-     * ditolak (sebut wilayahnya); yang sudah di wilayah ini dilewati.
+     * Tambahkan kelurahan RESMI (kode) ke grup. Tolak bila kode sudah di grup
+     * lain; skip bila sudah di grup ini.
      *
      * @return array{added: int, skipped: int, rejected: array<int, string>}
      */
-    public function addVillages(ServiceRegion $region, string $raw, ?string $districtName = null): array
+    public function addVillageByCode(ServiceRegion $region, string $villageCode): array
     {
         $tenantId = (int) $region->tenant_id;
-        $names = collect(preg_split('/[,\n\r]+/', $raw))
-            ->map(fn ($x) => trim((string) $x))
-            ->filter()
-            ->unique(fn ($x) => AddressParser::normalizeVillage($x))
-            ->values();
-
-        $added = 0;
-        $skipped = 0;
-        $rejected = [];
-
-        foreach ($names as $name) {
-            $norm = AddressParser::normalizeVillage($name);
-            if ($norm === '') {
-                continue;
-            }
-            $existing = ServiceRegionVillage::where('tenant_id', $tenantId)->where('village_name_normalized', $norm)->first();
-            if ($existing !== null) {
-                if ((int) $existing->service_region_id === (int) $region->id) {
-                    $skipped++;
-                } else {
-                    $otherName = ServiceRegion::withoutGlobalScopes()->find($existing->service_region_id)?->name ?? '?';
-                    $rejected[] = "{$name} (sudah di wilayah \"{$otherName}\")";
-                }
-
-                continue;
-            }
-            ServiceRegionVillage::create([
-                'tenant_id' => $tenantId,
-                'service_region_id' => $region->id,
-                'village_name' => $name,
-                'village_name_normalized' => $norm,
-                'district_name' => $districtName !== null && trim($districtName) !== '' ? trim($districtName) : null,
-            ]);
-            $added++;
+        $village = RegVillage::find($villageCode);
+        if ($village === null) {
+            return ['added' => 0, 'skipped' => 0, 'rejected' => ["Kode {$villageCode} tidak dikenal"]];
         }
 
-        return ['added' => $added, 'skipped' => $skipped, 'rejected' => $rejected];
+        $existing = ServiceRegionVillage::where('tenant_id', $tenantId)->where('village_code', $villageCode)->first();
+        if ($existing !== null) {
+            if ((int) $existing->service_region_id === (int) $region->id) {
+                return ['added' => 0, 'skipped' => 1, 'rejected' => []];
+            }
+            $otherName = ServiceRegion::withoutGlobalScopes()->find($existing->service_region_id)?->name ?? '?';
+
+            return ['added' => 0, 'skipped' => 0, 'rejected' => ["{$village->name} (sudah di wilayah \"{$otherName}\")"]];
+        }
+
+        ServiceRegionVillage::create([
+            'tenant_id' => $tenantId,
+            'service_region_id' => $region->id,
+            'village_code' => $villageCode,
+            'village_name' => $village->name,
+            'village_name_normalized' => $village->name_normalized,
+            'district_name' => null,
+        ]);
+
+        return ['added' => 1, 'skipped' => 0, 'rejected' => []];
     }
 
     public function removeVillage(ServiceRegionVillage $village): void
@@ -99,38 +87,45 @@ class ServiceRegionService
         $village->delete();
     }
 
-    /** Jumlah pelanggan (install_village_normalized) per wilayah. */
+    /** Jumlah pelanggan (install_village_code) di grup. */
     public function customerCountFor(ServiceRegion $region): int
     {
-        $norms = $region->villages()->pluck('village_name_normalized')->all();
-        if ($norms === []) {
+        $codes = $region->villages()->whereNotNull('village_code')->pluck('village_code')->all();
+        if ($codes === []) {
             return 0;
         }
 
         return Customer::withoutGlobalScopes()
             ->where('tenant_id', $region->tenant_id)
-            ->whereIn('install_village_normalized', $norms)
+            ->whereIn('install_village_code', $codes)
             ->count();
     }
 
     /**
-     * Desa pemasangan (ternormalisasi) yang BELUM terpetakan ke wilayah mana pun,
-     * dengan jumlah pelanggan — bahan admin menambah ke wilayah.
+     * Kode kelurahan pemasangan yang BELUM masuk grup mana pun, dengan jumlah
+     * pelanggan + label resmi — bahan admin menambah ke grup.
      *
-     * @return Collection<int, object{village: string, sample: string, customers: int}>
+     * @return Collection<int, object{code: string, label: ?string, customers: int}>
      */
     public function unmappedVillages(int $tenantId): Collection
     {
-        $mapped = ServiceRegionVillage::where('tenant_id', $tenantId)->pluck('village_name_normalized')->all();
+        $mapped = ServiceRegionVillage::where('tenant_id', $tenantId)->whereNotNull('village_code')->pluck('village_code')->all();
 
-        return Customer::withoutGlobalScopes()
+        $rows = Customer::withoutGlobalScopes()
             ->where('tenant_id', $tenantId)
-            ->whereNotNull('install_village_normalized')
-            ->where('install_village_normalized', '!=', '')
-            ->when($mapped !== [], fn ($q) => $q->whereNotIn('install_village_normalized', $mapped))
-            ->selectRaw('install_village_normalized as village, MIN(install_village) as sample, count(*) as customers')
-            ->groupBy('install_village_normalized')
+            ->whereNotNull('install_village_code')
+            ->when($mapped !== [], fn ($q) => $q->whereNotIn('install_village_code', $mapped))
+            ->selectRaw('install_village_code as code, count(*) as customers')
+            ->groupBy('install_village_code')
             ->orderByDesc('customers')
             ->get();
+
+        $lookup = app(RegionLookupService::class);
+
+        return $rows->map(fn ($r) => (object) [
+            'code' => $r->code,
+            'label' => $lookup->labelFor($r->code),
+            'customers' => (int) $r->customers,
+        ]);
     }
 }

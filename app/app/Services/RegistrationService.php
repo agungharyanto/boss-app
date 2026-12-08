@@ -75,7 +75,8 @@ class RegistrationService
     {
         // v0.10.6 — field install_* bukan kolom create langsung; diterapkan
         // lewat CustomerInstallAddressService setelah customer dibuat.
-        unset($data['install_same_as_ktp'], $data['install_address_detail'], $data['install_village'], $data['install_district'], $data['install_regency']);
+        // ktp_village_code TETAP di $data (kolom customers langsung).
+        unset($data['install_same_as_ktp'], $data['install_address_detail'], $data['install_village_code']);
 
         $customer = DB::transaction(function () use ($data, $registeredBy, $scheme, $subscription, $fees, $installAddress) {
             $customer = Customer::create([

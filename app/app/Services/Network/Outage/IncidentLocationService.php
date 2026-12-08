@@ -10,6 +10,7 @@ use App\Models\Odp;
 use App\Models\OltDevice;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentCustomer;
+use App\Models\RegVillage;
 use App\Models\ServiceRegionVillage;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -411,26 +412,38 @@ class IncidentLocationService
 
         $customers = Customer::withoutGlobalScopes()
             ->whereIn('id', $customerIds)
-            ->get(['tenant_id', 'install_village_normalized', 'address']);
+            ->get(['tenant_id', 'install_village_code', 'address']);
 
-        // v0.10.6 — utamakan Wilayah Layanan terpetakan dari desa pemasangan
-        // terstruktur (install_village_normalized → service_region_villages),
-        // baru jatuh ke heuristik parse alamat KTP. Tanpa inject
-        // CustomerRegionResolver (hindari DI melingkar: resolver meng-inject
-        // service ini).
+        // v0.10.6 (revisi) — utamakan nama grup Wilayah Layanan dari KODE
+        // kelurahan pemasangan (service_region_villages.village_code), lalu nama
+        // kelurahan resmi (reg_villages), baru jatuh ke heuristik parse alamat
+        // KTP. Tanpa inject CustomerRegionResolver (hindari DI melingkar:
+        // resolver meng-inject service ini).
         $tenantId = (int) ($customers->first()->tenant_id ?? 0);
-        $normByRegion = $tenantId > 0
-            ? ServiceRegionVillage::where('service_region_villages.tenant_id', $tenantId)
-                ->join('service_regions', 'service_regions.id', '=', 'service_region_villages.service_region_id')
-                ->pluck('service_regions.name', 'service_region_villages.village_name_normalized')
-            : collect();
+        $codes = $customers->pluck('install_village_code')->filter()->unique()->values()->all();
 
-        $regionNames = $customers
-            ->map(fn ($c) => $normByRegion->get((string) $c->install_village_normalized))
-            ->filter()
-            ->all();
-        if ($regionNames !== []) {
-            return $this->dominantValue($regionNames);
+        if ($codes !== [] && $tenantId > 0) {
+            $regionByCode = ServiceRegionVillage::where('service_region_villages.tenant_id', $tenantId)
+                ->whereIn('service_region_villages.village_code', $codes)
+                ->join('service_regions', 'service_regions.id', '=', 'service_region_villages.service_region_id')
+                ->pluck('service_regions.name', 'service_region_villages.village_code');
+            $grouped = $customers
+                ->map(fn ($c) => $regionByCode->get((string) $c->install_village_code))
+                ->filter()
+                ->all();
+            if ($grouped !== []) {
+                return $this->dominantValue($grouped);
+            }
+
+            // Belum dikelompokkan: pakai nama kelurahan resmi.
+            $villageNames = RegVillage::whereIn('code', $codes)->pluck('name', 'code');
+            $named = $customers
+                ->map(fn ($c) => $villageNames->get((string) $c->install_village_code))
+                ->filter()
+                ->all();
+            if ($named !== []) {
+                return $this->dominantValue($named);
+            }
         }
 
         $areas = $customers

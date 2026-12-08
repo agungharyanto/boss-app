@@ -4,7 +4,9 @@ namespace App\Livewire\Settings;
 
 use App\Models\ServiceRegion;
 use App\Models\ServiceRegionVillage;
+use App\Services\Network\Outage\RegionLookupService;
 use App\Services\Network\Outage\ServiceRegionService;
+use App\Support\Address\RegionCode;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
 
@@ -18,9 +20,7 @@ class ServiceRegions extends Component
 
     public ?int $selectedRegionId = null;
 
-    public string $villageRaw = '';
-
-    public string $villageDistrict = '';
+    public string $villageSearch = '';
 
     public ?int $editingRegionId = null;
 
@@ -89,24 +89,25 @@ class ServiceRegions extends Component
     public function selectRegion(int $id): void
     {
         $this->selectedRegionId = $this->selectedRegionId === $id ? null : $id;
-        $this->villageRaw = '';
-        $this->villageDistrict = '';
+        $this->villageSearch = '';
     }
 
-    public function addVillages(): void
+    public function addVillage(string $code): void
     {
         abort_unless(Auth::user()?->can('service_regions.manage'), 403);
         $r = ServiceRegion::find($this->selectedRegionId);
-        if ($r === null || trim($this->villageRaw) === '') {
+        if ($r === null) {
             return;
         }
-        $res = $this->service()->addVillages($r, $this->villageRaw, $this->villageDistrict);
-        $this->villageRaw = '';
-        $msg = "{$res['added']} desa ditambahkan, {$res['skipped']} dilewati.";
-        if ($res['rejected'] !== []) {
-            $msg .= ' Ditolak: '.implode('; ', $res['rejected']).'.';
+        $res = $this->service()->addVillageByCode($r, $code);
+        $this->villageSearch = '';
+        if ($res['added'] > 0) {
+            session()->flash('sr-ok', 'Kelurahan ditambahkan ke wilayah.');
+        } elseif ($res['rejected'] !== []) {
+            session()->flash('sr-ok', 'Ditolak: '.implode('; ', $res['rejected']).'.');
+        } else {
+            session()->flash('sr-ok', 'Kelurahan sudah ada di wilayah ini.');
         }
-        session()->flash('sr-ok', $msg);
     }
 
     public function removeVillage(int $villageId): void
@@ -133,10 +134,15 @@ class ServiceRegions extends Component
             ? $regions->firstWhere('id', $this->selectedRegionId)
             : null;
 
+        $search = RegionCode::normalize($this->villageSearch);
+
         return view('livewire.settings.service-regions', [
             'regions' => $regions,
             'selected' => $selected,
             'unmapped' => $svc->unmappedVillages(Auth::user()->tenant_id),
+            'villageSearchResults' => $this->selectedRegionId !== null && mb_strlen($search) >= 3
+                ? app(RegionLookupService::class)->searchVillages($this->villageSearch)
+                : collect(),
         ])->layout('layouts.app');
     }
 }

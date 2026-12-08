@@ -100,24 +100,9 @@
                 @error('role') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
             </div>
 
-            {{-- v0.10.6 — Wilayah Layanan teknisi --}}
+            {{-- v0.10.6 (revisi) — wilayah kerja teknisi per kelurahan --}}
             @if ($role === $technicianRole)
-                <div>
-                    <label class="block text-sm font-medium text-gray-700">{{ __('Wilayah Layanan') }}</label>
-                    @if ($serviceRegions->isEmpty())
-                        <p class="text-xs text-gray-500 mt-1">{{ __('Belum ada Wilayah Layanan. Tambahkan di Pengaturan → Wilayah Layanan.') }}</p>
-                    @else
-                        <div class="mt-1 grid grid-cols-2 gap-1 max-h-40 overflow-auto border border-gray-200 rounded-md p-2">
-                            @foreach ($serviceRegions as $region)
-                                <label class="flex items-center gap-2 text-sm">
-                                    <input type="checkbox" value="{{ $region->id }}" wire:model="selectedRegionIds" class="rounded border-gray-300">
-                                    {{ $region->name }}
-                                </label>
-                            @endforeach
-                        </div>
-                        <p class="text-xs text-gray-500 mt-1">{{ __('Dipakai untuk mengarahkan notifikasi gangguan ke teknisi wilayah terkait.') }}</p>
-                    @endif
-                </div>
+                @include('livewire.staff.partials.village-picker', ['selectedProp' => 'selectedVillageCodes', 'editing' => false])
             @endif
 
             @if ($this->referrerCheckboxVisible())
@@ -205,22 +190,10 @@
                                         <button type="submit" class="text-sm px-3 py-1.5 bg-green-600 text-white rounded-md hover:bg-green-700">{{ __('Simpan') }}</button>
                                         <button type="button" wire:click="cancelEdit" class="text-sm px-3 py-1.5 border border-gray-300 rounded-md hover:bg-gray-50">{{ __('Batal') }}</button>
                                     </div>
-                                    {{-- v0.10.6 — Wilayah teknisi --}}
+                                    {{-- v0.10.6 (revisi) — wilayah kerja teknisi per kelurahan --}}
                                     @if ($editRole === $technicianRole)
                                         <div class="md:col-span-5">
-                                            <label class="block text-xs font-medium text-gray-600 mb-1">{{ __('Wilayah Layanan') }}</label>
-                                            @if ($serviceRegions->isEmpty())
-                                                <p class="text-xs text-gray-500">{{ __('Belum ada Wilayah Layanan (Pengaturan → Wilayah Layanan).') }}</p>
-                                            @else
-                                                <div class="grid grid-cols-2 sm:grid-cols-3 gap-1">
-                                                    @foreach ($serviceRegions as $region)
-                                                        <label class="flex items-center gap-2 text-xs">
-                                                            <input type="checkbox" value="{{ $region->id }}" wire:model="editRegionIds" class="rounded border-gray-300">
-                                                            {{ $region->name }}
-                                                        </label>
-                                                    @endforeach
-                                                </div>
-                                            @endif
+                                            @include('livewire.staff.partials.village-picker', ['selectedProp' => 'editVillageCodes', 'editing' => true])
                                         </div>
                                     @endif
                                 </form>
@@ -231,8 +204,14 @@
                             <td class="px-4 py-2 text-sm text-gray-600">{{ $member->phone }}</td>
                             <td class="px-4 py-2 text-sm text-gray-600">{{ $member->roles->first()?->name ?? '—' }}</td>
                             <td class="px-4 py-2 text-xs text-gray-600">
-                                @php($rw = $regionsByUser[$member->id] ?? [])
-                                {{ count($rw) > 0 ? implode(', ', $rw) : '—' }}
+                                @php($vw = $villagesByUser[$member->id] ?? [])
+                                @if (count($vw) === 0)
+                                    —
+                                @elseif (count($vw) <= 2)
+                                    {{ implode(', ', $vw) }}
+                                @else
+                                    {{ $vw[0] }} +{{ count($vw) - 1 }}
+                                @endif
                             </td>
                             <td class="px-4 py-2 text-sm">
                                 <span class="px-2 py-0.5 rounded-full text-xs {{ $member->is_disabled ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700' }}">

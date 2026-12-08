@@ -35,6 +35,12 @@ class RegisterCustomerLivewireTest extends TestCase
         parent::setUp();
 
         $this->seed(RolesAndPermissionsSeeder::class);
+
+        // v0.10.6 (revisi) — satu kelurahan resmi untuk picker alamat.
+        \App\Models\RegProvince::insert([['code' => '33', 'name' => 'Jawa Tengah', 'name_normalized' => 'jawa tengah']]);
+        \App\Models\RegRegency::insert([['code' => '33.01', 'province_code' => '33', 'name' => 'Kabupaten Cilacap', 'name_normalized' => 'kabupaten cilacap']]);
+        \App\Models\RegDistrict::insert([['code' => '33.01.01', 'regency_code' => '33.01', 'name' => 'Kedungreja', 'name_normalized' => 'kedungreja']]);
+        \App\Models\RegVillage::insert([['code' => '33.01.01.2008', 'district_code' => '33.01.01', 'name' => 'Kaliwungu', 'name_normalized' => 'kaliwungu']]);
     }
 
     private function userWithRole(string $role): User
@@ -75,6 +81,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Nama Lain')
             ->set('address', 'Jl. Merdeka No. 2')
             ->set('phone_number', '081234567899')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('nik', '3201012501990001')
             ->set('ppp_package_id', $package->id)
             ->call('register')
@@ -94,6 +101,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Pelanggan Baru')
             ->set('address', 'Jl. Merdeka No. 3')
             ->set('phone_number', '081234567898')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('nik', '3201012501990002')
             ->set('ppp_package_id', $package->id)
             ->call('register')
@@ -180,6 +188,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Pelanggan Skema')
             ->set('address', 'Jl. Skema No. 1')
             ->set('phone_number', '081200000001')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('ppp_package_id', $package->id)
             ->set('selectedReferrerId', $referrer->id)
             ->set('commissionScheme', CommissionScheme::LimitedCount->value)
@@ -210,6 +219,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Pelanggan Skip Skema')
             ->set('address', 'Jl. Skema No. 2')
             ->set('phone_number', '081200000002')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('ppp_package_id', $package->id)
             ->set('selectedReferrerId', $referrer->id)
             // commissionScheme sengaja tidak di-set
@@ -236,6 +246,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Tanpa Paket')
             ->set('address', 'Jl. Tanpa Paket No. 1')
             ->set('phone_number', '081200000099')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->call('register')
             ->assertHasErrors(['ppp_package_id']);
 
@@ -256,6 +267,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Pelanggan Janji')
             ->set('address', 'Jl. Janji No. 1')
             ->set('phone_number', '081200000010')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('ppp_package_id', $package->id)
             ->set('scheduledVisitAt', $scheduledAt)
             ->call('register')
@@ -283,6 +295,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Pelanggan Segera')
             ->set('address', 'Jl. Segera No. 1')
             ->set('phone_number', '081200000011')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('ppp_package_id', $package->id)
             ->call('register')
             ->assertHasNoErrors();
@@ -305,6 +318,7 @@ class RegisterCustomerLivewireTest extends TestCase
             ->set('name', 'Pelanggan Lampau')
             ->set('address', 'Jl. Lampau No. 1')
             ->set('phone_number', '081200000012')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('ppp_package_id', $package->id)
             ->set('scheduledVisitAt', now()->subDay()->format('Y-m-d\TH:i'))
             ->call('register')
@@ -329,6 +343,7 @@ class RegisterCustomerLivewireTest extends TestCase
                 ->set('name', 'Pelanggan Gagal')
                 ->set('address', 'Jl. Gagal No. 1')
                 ->set('phone_number', '081200000013')
+            ->set('ktpVillageCode', '33.01.01.2008')
                 ->set('ppp_package_id', $package->id)
                 ->call('register');
 

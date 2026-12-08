@@ -55,6 +55,12 @@ class WorkOrderPsbEndToEndTest extends TestCase
 
         $tenant = Tenant::factory()->create();
 
+        // v0.10.6 (revisi) — satu kelurahan resmi untuk picker alamat KTP.
+        \App\Models\RegProvince::insert([['code' => '33', 'name' => 'Jawa Tengah', 'name_normalized' => 'jawa tengah']]);
+        \App\Models\RegRegency::insert([['code' => '33.01', 'province_code' => '33', 'name' => 'Kabupaten Cilacap', 'name_normalized' => 'kabupaten cilacap']]);
+        \App\Models\RegDistrict::insert([['code' => '33.01.01', 'regency_code' => '33.01', 'name' => 'Kedungreja', 'name_normalized' => 'kedungreja']]);
+        \App\Models\RegVillage::insert([['code' => '33.01.01.2008', 'district_code' => '33.01.01', 'name' => 'Kaliwungu', 'name_normalized' => 'kaliwungu']]);
+
         // ── Poin 1: Sales daftar calon pelanggan + pilih Paket ──
         $group = NetworkProfileGroup::factory()->create(['tenant_id' => $tenant->id]);
         $package = PppPackage::factory()->create([
@@ -81,6 +87,7 @@ class WorkOrderPsbEndToEndTest extends TestCase
             ->set('name', 'Budi Santoso')
             ->set('phone_number', '081234567890')
             ->set('address', 'Jl. Mawar No. 1')
+            ->set('ktpVillageCode', '33.01.01.2008')
             ->set('ppp_package_id', $package->id)
             ->set('latitude', -6.2000)
             ->set('longitude', 106.8000)

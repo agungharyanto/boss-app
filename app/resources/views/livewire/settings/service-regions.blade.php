@@ -47,41 +47,44 @@
         {{-- Kelola desa wilayah terpilih --}}
         <div class="rounded-lg border border-gray-200 bg-white p-4">
             @if ($selected)
-                <h2 class="font-semibold mb-2">Desa di "{{ $selected->name }}"</h2>
-                <div class="mb-3">
-                    <textarea wire:model="villageRaw" rows="3" placeholder="Tempel daftar desa (pisah koma atau baris)" class="w-full border-gray-300 rounded-md text-sm"></textarea>
-                    <div class="flex gap-2 mt-2">
-                        <input type="text" wire:model="villageDistrict" placeholder="Kecamatan (opsional)" class="flex-1 border-gray-300 rounded-md text-sm">
-                        <button type="button" wire:click="addVillages" class="px-3 py-1 bg-primary text-white rounded-md text-sm">Tambah Desa</button>
-                    </div>
+                <h2 class="font-semibold mb-2">Kelurahan di "{{ $selected->name }}"</h2>
+                <div class="mb-3 relative">
+                    <input type="text" wire:model.live.debounce.300ms="villageSearch" placeholder="Cari kelurahan resmi (min. 3 huruf)…" class="w-full border-gray-300 rounded-md text-sm">
+                    @if ($villageSearchResults->isNotEmpty())
+                        <div class="absolute z-20 mt-1 w-full max-h-56 overflow-auto bg-white border border-gray-200 rounded-md shadow">
+                            @foreach ($villageSearchResults as $r)
+                                <button type="button" wire:click="addVillage('{{ $r['code'] }}')" class="block w-full text-left px-3 py-1.5 text-sm hover:bg-primary/10">{{ $r['label'] }}</button>
+                            @endforeach
+                        </div>
+                    @endif
                 </div>
                 <div class="space-y-0.5 max-h-72 overflow-auto">
                     @forelse ($selected->villages->sortBy('village_name') as $v)
                         <div class="text-sm flex items-center justify-between gap-2 border-b border-gray-50 pb-1" wire:key="vil-{{ $v->id }}">
-                            <span>{{ $v->village_name }}@if($v->district_name) <span class="text-xs text-gray-400">· {{ $v->district_name }}</span>@endif</span>
+                            <span>{{ $v->village_name }} <span class="text-xs text-gray-400">· {{ $v->village_code }}</span></span>
                             <button type="button" wire:click="removeVillage({{ $v->id }})" class="text-xs text-red-600 hover:underline">Hapus</button>
                         </div>
                     @empty
-                        <p class="text-sm text-gray-400">Belum ada desa di wilayah ini.</p>
+                        <p class="text-sm text-gray-400">Belum ada kelurahan di wilayah ini.</p>
                     @endforelse
                 </div>
             @else
-                <p class="text-sm text-gray-400">Pilih wilayah di kiri untuk mengelola desanya.</p>
+                <p class="text-sm text-gray-400">Pilih wilayah di kiri untuk menambah kelurahan resmi.</p>
             @endif
         </div>
     </div>
 
-    {{-- Desa pemasangan belum terpetakan --}}
+    {{-- Kelurahan pemasangan belum terpetakan ke grup --}}
     <div class="rounded-lg border border-gray-200 bg-white p-4 mt-4">
-        <h2 class="font-semibold mb-2">Desa Pemasangan Belum Terpetakan ({{ $unmapped->count() }})</h2>
-        <p class="text-xs text-gray-500 mb-2">Desa dari alamat pemasangan pelanggan yang belum masuk Wilayah Layanan mana pun. Pilih wilayah di atas lalu tempel nama desa untuk memetakannya.</p>
+        <h2 class="font-semibold mb-2">Kelurahan Pemasangan Belum Dikelompokkan ({{ $unmapped->count() }})</h2>
+        <p class="text-xs text-gray-500 mb-2">Kelurahan resmi dari alamat pemasangan pelanggan yang belum masuk Wilayah Layanan mana pun. Pilih wilayah di atas lalu cari kelurahan untuk menambahkannya ke grup.</p>
         @if ($unmapped->isEmpty())
-            <p class="text-sm text-gray-400">Semua desa pemasangan sudah terpetakan.</p>
+            <p class="text-sm text-gray-400">Semua kelurahan pemasangan sudah dikelompokkan (atau belum ada yang ber-kode).</p>
         @else
             <div class="grid sm:grid-cols-2 gap-x-6 gap-y-0.5 max-h-72 overflow-auto">
                 @foreach ($unmapped as $u)
-                    <div class="text-sm flex items-center justify-between gap-2" wire:key="unm-{{ $u->village }}">
-                        <span class="truncate">{{ $u->sample }}</span>
+                    <div class="text-sm flex items-center justify-between gap-2" wire:key="unm-{{ $u->code }}">
+                        <span class="truncate">{{ $u->label ?? $u->code }}</span>
                         <span class="shrink-0 text-xs text-gray-500">{{ $u->customers }} plg</span>
                     </div>
                 @endforeach

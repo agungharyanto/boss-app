@@ -18,7 +18,6 @@ use App\Models\CustomerContact;
 use App\Models\Invoice;
 use App\Models\PppPackage;
 use App\Models\Referrer;
-use App\Models\ServiceRegionVillage;
 use App\Models\Subscription;
 use App\Models\WhatsappIncomingMessage;
 use App\Models\WhatsappMessageLog;
@@ -30,6 +29,7 @@ use App\Services\Customers\CustomerNotificationOptOutService;
 use App\Services\Network\CpeBindingService;
 use App\Services\Network\Outage\CustomerInstallAddressService;
 use App\Services\Network\Outage\CustomerRegionResolver;
+use App\Services\Network\Outage\RegionLookupService;
 use App\Services\Network\RadiusCredentialService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -88,18 +88,16 @@ class CustomerShow extends Component
     #[Validate('boolean')]
     public bool $tax_billable = false;
 
-    // v0.10.6 — Alamat Pemasangan.
+    // v0.10.6 (revisi) — Alamat (kode kelurahan resmi).
     public bool $editingInstall = false;
+
+    public ?string $ktpVillageCode = null;
 
     public bool $installSameAsKtp = true;
 
     public string $installAddressDetail = '';
 
-    public string $installVillage = '';
-
-    public string $installDistrict = '';
-
-    public string $installRegency = '';
+    public ?string $installVillageCode = null;
 
     public string $selectedStatus = '';
 
@@ -434,15 +432,14 @@ class CustomerShow extends Component
         $this->editingProfile = false;
     }
 
-    // v0.10.6 — Alamat Pemasangan.
+    // v0.10.6 (revisi) — Alamat (kode kelurahan resmi).
     public function startEditingInstall(): void
     {
         $this->authorize('update', $this->customer);
+        $this->ktpVillageCode = $this->customer->ktp_village_code;
         $this->installSameAsKtp = (bool) $this->customer->install_same_as_ktp;
         $this->installAddressDetail = (string) $this->customer->install_address_detail;
-        $this->installVillage = (string) $this->customer->install_village;
-        $this->installDistrict = (string) $this->customer->install_district;
-        $this->installRegency = (string) $this->customer->install_regency;
+        $this->installVillageCode = $this->customer->install_village_code;
         $this->editingInstall = true;
     }
 
@@ -450,23 +447,25 @@ class CustomerShow extends Component
     {
         $this->authorize('update', $this->customer);
 
+        $this->validate(['ktpVillageCode' => ['nullable', 'string', 'exists:reg_villages,code']]);
         if (! $this->installSameAsKtp) {
-            $this->validate(['installVillage' => ['required', 'string', 'max:255']], [
-                'installVillage.required' => 'Desa/kelurahan pemasangan wajib diisi bila berbeda dari KTP.',
+            $this->validate(['installVillageCode' => ['required', 'string', 'exists:reg_villages,code']], [
+                'installVillageCode.required' => 'Kelurahan/desa pemasangan wajib dipilih bila berbeda dari KTP.',
+                'installVillageCode.exists' => 'Kelurahan/desa pemasangan tidak dikenal.',
             ]);
         }
 
+        // KTP village code = kolom customers langsung; install lewat service.
+        $this->customer->forceFill(['ktp_village_code' => $this->ktpVillageCode ?: null])->save();
         $service->applyFromInput($this->customer, [
             'install_same_as_ktp' => $this->installSameAsKtp,
             'install_address_detail' => $this->installAddressDetail,
-            'install_village' => $this->installVillage,
-            'install_district' => $this->installDistrict,
-            'install_regency' => $this->installRegency,
+            'install_village_code' => $this->installVillageCode,
         ]);
 
         $this->customer->refresh();
         $this->editingInstall = false;
-        session()->flash('status', 'Alamat pemasangan diperbarui.');
+        session()->flash('status', 'Alamat diperbarui.');
     }
 
     public function updateStatus(UpdateCustomerStatusAction $action): void
@@ -868,9 +867,10 @@ class CustomerShow extends Component
             'referrerLocked' => $this->referrerLocked(),
             // v0.12.2 — section "Kredensial PPPoE".
             'radiusCredential' => $radiusCredential->lookupForCustomer($this->customer),
-            // v0.10.6 — Alamat Pemasangan + wilayah terpetakan.
-            'resolvedRegion' => app(CustomerRegionResolver::class)->resolve($this->customer),
-            'villageSuggestions' => ServiceRegionVillage::where('tenant_id', $this->customer->tenant_id)->orderBy('village_name')->pluck('village_name')->unique()->values()->all(),
+            // v0.10.6 (revisi) — label kelurahan resmi + grup wilayah terpetakan.
+            'resolvedRegion' => app(CustomerRegionResolver::class)->regionFor($this->customer),
+            'ktpVillageLabel' => app(RegionLookupService::class)->labelFor($this->customer->ktp_village_code),
+            'installVillageLabel' => app(RegionLookupService::class)->labelFor($this->customer->install_village_code),
         ]);
     }
 }

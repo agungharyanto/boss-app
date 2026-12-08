@@ -45,6 +45,16 @@ class Technician extends Model
         return $this->belongsToMany(ServiceRegion::class, 'technician_service_regions');
     }
 
+    /**
+     * v0.10.6 (revisi) — area kerja teknisi per KODE kelurahan resmi
+     * (technician_villages → reg_villages). Kunci pencocokan tiket (v0.10.7).
+     */
+    public function villages(): BelongsToMany
+    {
+        return $this->belongsToMany(RegVillage::class, 'technician_villages', 'technician_id', 'village_code', 'id', 'code')
+            ->withTimestamps();
+    }
+
     public function reseller(): BelongsTo
     {
         return $this->belongsTo(Reseller::class);

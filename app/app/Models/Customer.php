@@ -66,6 +66,9 @@ class Customer extends Model
         'install_regency',
         'install_address_needs_review',
         'install_address_updated_at',
+        // v0.10.6 (revisi) — alamat pakai KODE kelurahan resmi (reg_villages).
+        'ktp_village_code',
+        'install_village_code',
     ];
 
     protected function casts(): array
@@ -169,6 +172,17 @@ class Customer extends Model
     public function reseller(): BelongsTo
     {
         return $this->belongsTo(Reseller::class);
+    }
+
+    // v0.10.6 (revisi) — kelurahan resmi KTP / pemasangan (kode → reg_villages).
+    public function ktpVillage(): BelongsTo
+    {
+        return $this->belongsTo(RegVillage::class, 'ktp_village_code', 'code');
+    }
+
+    public function installVillage(): BelongsTo
+    {
+        return $this->belongsTo(RegVillage::class, 'install_village_code', 'code');
     }
 
     public function commissionLedgerEntries(): HasMany

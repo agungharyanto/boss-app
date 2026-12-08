@@ -6,7 +6,6 @@ use App\Models\CommissionRate;
 use App\Models\Customer;
 use App\Models\PppPackage;
 use App\Models\Referrer;
-use App\Models\ServiceRegionVillage;
 use App\Services\Billing\SubscriptionFeeService;
 use App\Services\RegistrationService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -78,15 +77,14 @@ class RegisterCustomer extends Component
     public bool $paidInField = false;
 
     // v0.10.6 — Alamat Pemasangan.
+    // v0.10.6 (revisi) — kode kelurahan resmi (reg_villages) via RegionPicker.
+    public ?string $ktpVillageCode = null;
+
     public bool $installSameAsKtp = true;
 
     public string $installAddressDetail = '';
 
-    public string $installVillage = '';
-
-    public string $installDistrict = '';
-
-    public string $installRegency = '';
+    public ?string $installVillageCode = null;
 
     public function mount(SubscriptionFeeService $feeService): void
     {
@@ -191,10 +189,16 @@ class RegisterCustomer extends Component
             'devicePurchasePrice' => ['numeric', 'min:0'],
         ]);
 
-        // v0.10.6 — Alamat Pemasangan: desa wajib bila BEDA dari KTP.
+        // v0.10.6 (revisi) — kelurahan resmi KTP wajib; kelurahan pemasangan
+        // wajib bila BEDA dari KTP.
+        $this->validate(['ktpVillageCode' => ['required', 'string', 'exists:reg_villages,code']], [
+            'ktpVillageCode.required' => 'Kelurahan/desa KTP wajib dipilih.',
+            'ktpVillageCode.exists' => 'Kelurahan/desa KTP tidak dikenal.',
+        ]);
         if (! $this->installSameAsKtp) {
-            $this->validate(['installVillage' => ['required', 'string', 'max:255']], [
-                'installVillage.required' => 'Desa/kelurahan pemasangan wajib diisi bila alamat pemasangan berbeda dari KTP.',
+            $this->validate(['installVillageCode' => ['required', 'string', 'exists:reg_villages,code']], [
+                'installVillageCode.required' => 'Kelurahan/desa pemasangan wajib dipilih bila berbeda dari KTP.',
+                'installVillageCode.exists' => 'Kelurahan/desa pemasangan tidak dikenal.',
             ]);
         }
 
@@ -206,6 +210,7 @@ class RegisterCustomer extends Component
             'latitude' => $this->latitude,
             'longitude' => $this->longitude,
             'ppp_package_id' => $this->ppp_package_id,
+            'ktp_village_code' => $this->ktpVillageCode,
         ], $referrer, $scheme, [
             'ppp_package_id' => $this->ppp_package_id,
             'scheduled_visit_at' => $this->scheduledVisitAt,
@@ -219,9 +224,7 @@ class RegisterCustomer extends Component
         ], [
             'install_same_as_ktp' => $this->installSameAsKtp,
             'install_address_detail' => $this->installAddressDetail,
-            'install_village' => $this->installVillage,
-            'install_district' => $this->installDistrict,
-            'install_regency' => $this->installRegency,
+            'install_village_code' => $this->installVillageCode,
         ]);
 
         session()->flash('status', "Pelanggan {$customer->name} berhasil diregistrasi.");
@@ -259,24 +262,6 @@ class RegisterCustomer extends Component
             'availablePackages' => PppPackage::where('is_active', true)->orderBy('name')->get(),
             'schemeOptions' => $state['options'],
             'showSchemeField' => $state['show'],
-            'villageSuggestions' => $this->villageSuggestions(),
         ]);
-    }
-
-    /**
-     * Saran desa: dari master Wilayah Layanan + nilai install_village yang sudah
-     * pernah dipakai (tenant ini).
-     *
-     * @return list<string>
-     */
-    private function villageSuggestions(): array
-    {
-        $tenantId = auth()->user()->tenant_id;
-        $master = ServiceRegionVillage::where('tenant_id', $tenantId)->pluck('village_name');
-        $used = Customer::withoutGlobalScopes()->where('tenant_id', $tenantId)
-            ->whereNotNull('install_village')->where('install_village', '!=', '')
-            ->distinct()->pluck('install_village');
-
-        return $master->merge($used)->unique()->sort()->values()->all();
     }
 }

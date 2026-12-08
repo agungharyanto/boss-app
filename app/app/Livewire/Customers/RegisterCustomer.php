@@ -76,6 +76,16 @@ class RegisterCustomer extends Component
 
     public bool $paidInField = false;
 
+    // v0.10.6 — Alamat Pemasangan.
+    // v0.10.6 (revisi) — kode kelurahan resmi (reg_villages) via RegionPicker.
+    public ?string $ktpVillageCode = null;
+
+    public bool $installSameAsKtp = true;
+
+    public string $installAddressDetail = '';
+
+    public ?string $installVillageCode = null;
+
     public function mount(SubscriptionFeeService $feeService): void
     {
         $this->authorize('register-customer');
@@ -179,6 +189,19 @@ class RegisterCustomer extends Component
             'devicePurchasePrice' => ['numeric', 'min:0'],
         ]);
 
+        // v0.10.6 (revisi) — kelurahan resmi KTP wajib; kelurahan pemasangan
+        // wajib bila BEDA dari KTP.
+        $this->validate(['ktpVillageCode' => ['required', 'string', 'exists:reg_villages,code']], [
+            'ktpVillageCode.required' => 'Kelurahan/desa KTP wajib dipilih.',
+            'ktpVillageCode.exists' => 'Kelurahan/desa KTP tidak dikenal.',
+        ]);
+        if (! $this->installSameAsKtp) {
+            $this->validate(['installVillageCode' => ['required', 'string', 'exists:reg_villages,code']], [
+                'installVillageCode.required' => 'Kelurahan/desa pemasangan wajib dipilih bila berbeda dari KTP.',
+                'installVillageCode.exists' => 'Kelurahan/desa pemasangan tidak dikenal.',
+            ]);
+        }
+
         $customer = $service->register([
             'name' => $data['name'],
             'phone_number' => $data['phone_number'],
@@ -187,6 +210,7 @@ class RegisterCustomer extends Component
             'latitude' => $this->latitude,
             'longitude' => $this->longitude,
             'ppp_package_id' => $this->ppp_package_id,
+            'ktp_village_code' => $this->ktpVillageCode,
         ], $referrer, $scheme, [
             'ppp_package_id' => $this->ppp_package_id,
             'scheduled_visit_at' => $this->scheduledVisitAt,
@@ -197,6 +221,10 @@ class RegisterCustomer extends Component
             'device_monthly_rent' => $this->deviceMonthlyRent,
             'device_purchase_price' => $this->devicePurchasePrice,
             'paid_in_field' => $this->paidInField,
+        ], [
+            'install_same_as_ktp' => $this->installSameAsKtp,
+            'install_address_detail' => $this->installAddressDetail,
+            'install_village_code' => $this->installVillageCode,
         ]);
 
         session()->flash('status', "Pelanggan {$customer->name} berhasil diregistrasi.");

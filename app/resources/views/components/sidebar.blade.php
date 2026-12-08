@@ -18,6 +18,10 @@
                 auth()->user()->can('viewAny', \App\Models\Customer::class)
                     ? ['route' => 'web.customers.coordinates', 'label' => __('Lengkapi Koordinat')]
                     : null,
+                // v0.10.6 (revisi) — seragamkan alamat (parse lama → kode resmi).
+                auth()->user()->can('customers.manage')
+                    ? ['route' => 'web.customers.address-standardization', 'label' => __('Seragamkan Alamat')]
+                    : null,
                 // v0.26.2b — daftar WO (bukan CRUD). Gate sama persis dengan
                 // WorkOrderIndex::mount() (WorkOrderPolicy::viewAny), bukan
                 // dobel-definisi — admin/NOC lihat semua, reseller cuma
@@ -325,6 +329,10 @@
                 // v0.10.1 Outage Engine — pengaturan deteksi gangguan per tenant.
                 auth()->user()->can('outage.manage')
                     ? ['route' => 'web.settings.outage', 'label' => __('Outage Engine')]
+                    : null,
+                // v0.10.6 — master Wilayah Layanan.
+                auth()->user()->can('service_regions.manage')
+                    ? ['route' => 'web.settings.service-regions', 'label' => __('Wilayah Layanan')]
                     : null,
             ]),
         ],

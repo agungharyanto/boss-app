@@ -8,6 +8,7 @@ use App\Enums\WorkOrderStatus;
 use App\Models\CpeActionLog;
 use App\Models\Customer;
 use App\Models\Referrer;
+use App\Models\RegVillage;
 use App\Models\ResellerUser;
 use App\Models\Technician;
 use App\Models\User;
@@ -328,6 +329,28 @@ class StaffService
     public function findTechnicianFor(User $user): ?Technician
     {
         return Technician::withoutGlobalScopes()->where('user_id', $user->id)->first();
+    }
+
+    /**
+     * v0.10.6 (revisi) — sinkron area kerja teknisi per KODE kelurahan resmi
+     * (technician_villages, dipakai v0.10.7 @mention). Hanya untuk user yang
+     * memang teknisi (punya baris technicians); hanya kode yang genuinely ada
+     * di reg_villages yang di-sync (abaikan kode asing).
+     *
+     * @param  array<string>  $villageCodes
+     */
+    public function syncTechnicianVillages(User $user, array $villageCodes): void
+    {
+        $technician = $this->findTechnicianFor($user);
+        if ($technician === null) {
+            return;
+        }
+
+        $valid = RegVillage::whereIn('code', array_values(array_unique($villageCodes)))
+            ->pluck('code')
+            ->all();
+
+        $technician->villages()->sync($valid);
     }
 
     /**

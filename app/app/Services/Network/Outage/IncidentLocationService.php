@@ -10,6 +10,8 @@ use App\Models\Odp;
 use App\Models\OltDevice;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentCustomer;
+use App\Models\RegVillage;
+use App\Models\ServiceRegionVillage;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -408,8 +410,43 @@ class IncidentLocationService
             return null;
         }
 
-        $areas = Customer::withoutGlobalScopes()
+        $customers = Customer::withoutGlobalScopes()
             ->whereIn('id', $customerIds)
+            ->get(['tenant_id', 'install_village_code', 'address']);
+
+        // v0.10.6 (revisi) — utamakan nama grup Wilayah Layanan dari KODE
+        // kelurahan pemasangan (service_region_villages.village_code), lalu nama
+        // kelurahan resmi (reg_villages), baru jatuh ke heuristik parse alamat
+        // KTP. Tanpa inject CustomerRegionResolver (hindari DI melingkar:
+        // resolver meng-inject service ini).
+        $tenantId = (int) ($customers->first()->tenant_id ?? 0);
+        $codes = $customers->pluck('install_village_code')->filter()->unique()->values()->all();
+
+        if ($codes !== [] && $tenantId > 0) {
+            $regionByCode = ServiceRegionVillage::where('service_region_villages.tenant_id', $tenantId)
+                ->whereIn('service_region_villages.village_code', $codes)
+                ->join('service_regions', 'service_regions.id', '=', 'service_region_villages.service_region_id')
+                ->pluck('service_regions.name', 'service_region_villages.village_code');
+            $grouped = $customers
+                ->map(fn ($c) => $regionByCode->get((string) $c->install_village_code))
+                ->filter()
+                ->all();
+            if ($grouped !== []) {
+                return $this->dominantValue($grouped);
+            }
+
+            // Belum dikelompokkan: pakai nama kelurahan resmi.
+            $villageNames = RegVillage::whereIn('code', $codes)->pluck('name', 'code');
+            $named = $customers
+                ->map(fn ($c) => $villageNames->get((string) $c->install_village_code))
+                ->filter()
+                ->all();
+            if ($named !== []) {
+                return $this->dominantValue($named);
+            }
+        }
+
+        $areas = $customers
             ->pluck('address')
             ->map(fn ($a) => $this->areaFromAddress((string) $a))
             ->filter()

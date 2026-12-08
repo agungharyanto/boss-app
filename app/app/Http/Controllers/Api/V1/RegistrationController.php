@@ -71,7 +71,20 @@ class RegistrationController extends Controller
             ];
         }
 
-        $customer = $service->register($data, $referrer, $scheme, $subscription, $fees);
+        // v0.10.6 — Alamat Pemasangan (opsional, kompatibel mundur). Dipisah
+        // dari $data; bila tak dikirim → null (RegistrationService default
+        // same_as_ktp=true, desa dari parse alamat KTP).
+        $installKeys = ['install_same_as_ktp', 'install_address_detail', 'install_village_code'];
+        $installInput = [];
+        foreach ($installKeys as $key) {
+            if (array_key_exists($key, $data)) {
+                $installInput[$key] = $data[$key];
+            }
+            unset($data[$key]);
+        }
+        $installAddress = $installInput === [] ? null : $installInput;
+
+        $customer = $service->register($data, $referrer, $scheme, $subscription, $fees, $installAddress);
 
         return $this->success(new CustomerResource($customer), 'Registrasi berhasil', [], 201);
     }

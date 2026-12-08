@@ -38,6 +38,19 @@
                 <option value="{{ $status->value }}">{{ $status->label() }}</option>
             @endforeach
         </select>
+        @unless ($referrerView)
+            {{-- v0.10.6 — filter Wilayah Layanan + "perlu dicek" --}}
+            <select wire:model.live="regionFilter" class="rounded-md border-gray-300 shadow-sm">
+                <option value="">{{ __('Semua Wilayah') }}</option>
+                @foreach ($serviceRegions as $region)
+                    <option value="{{ $region->id }}">{{ $region->name }}</option>
+                @endforeach
+            </select>
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                <input type="checkbox" wire:model.live="needsReviewFilter" class="rounded border-gray-300">
+                {{ __('Alamat perlu dicek') }}
+            </label>
+        @endunless
     </div>
 
     <div class="overflow-x-auto border border-gray-200 rounded-md">

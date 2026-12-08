@@ -22,10 +22,37 @@
             @error('nik') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
         </div>
 
-        <div>
-            <label class="block text-sm font-medium text-gray-700">Alamat</label>
-            <textarea wire:model="address" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm"></textarea>
-            @error('address') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+        {{-- v0.10.6 (revisi) — Alamat KTP: teks lengkap + kelurahan resmi --}}
+        <div class="rounded-md border border-gray-200 p-3 space-y-2">
+            <div class="font-medium text-sm">Alamat KTP</div>
+            <div>
+                <label class="block text-xs text-gray-600">Alamat lengkap (jalan/RT/RW/patokan)</label>
+                <textarea wire:model="address" rows="2" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm"></textarea>
+                @error('address') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+            </div>
+            <label class="block text-xs text-gray-600">Wilayah (resmi)</label>
+            <livewire:address.region-picker wire:model.live="ktpVillageCode" :key="'ktp-picker'" />
+            @error('ktpVillageCode') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+        </div>
+
+        {{-- v0.10.6 (revisi) — Alamat Pemasangan --}}
+        <div class="rounded-md border border-gray-200 p-3 space-y-2">
+            <div class="font-medium text-sm">Alamat Pemasangan</div>
+            <label class="inline-flex items-center gap-2 text-sm">
+                <input type="checkbox" wire:model.live="installSameAsKtp" class="rounded border-gray-300">
+                Sama dengan alamat KTP
+            </label>
+            @unless ($installSameAsKtp)
+                <div>
+                    <label class="block text-xs text-gray-600">Alamat lengkap pemasangan (jalan/RT/RW/patokan)</label>
+                    <textarea wire:model="installAddressDetail" rows="2" class="mt-1 block w-full rounded-md border-gray-300 text-sm"></textarea>
+                </div>
+                <label class="block text-xs text-gray-600">Wilayah pemasangan (resmi)</label>
+                <livewire:address.region-picker wire:model.live="installVillageCode" :key="'install-picker'" />
+                @error('installVillageCode') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+            @else
+                <p class="text-xs text-gray-500">Kelurahan pemasangan = kelurahan KTP di atas.</p>
+            @endunless
         </div>
 
         <div class="grid grid-cols-2 gap-3">

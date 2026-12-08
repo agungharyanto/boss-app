@@ -3,6 +3,8 @@
 namespace App\Livewire\Staff;
 
 use App\Enums\ReferrerType;
+use App\Models\ServiceRegion;
+use App\Models\Technician;
 use App\Models\User;
 use App\Services\StaffService;
 use App\Support\WhatsappPhone;
@@ -79,6 +81,18 @@ class StaffIndex extends Component
     public bool $wantsReferrer = false;
 
     public string $referrerType = '';
+
+    /**
+     * v0.10.6 — Wilayah Layanan yang dipegang teknisi (dipakai v0.10.7 untuk
+     *
+     * @mention). Hanya relevan untuk role 'teknisi'.
+     *
+     * @var array<int>
+     */
+    public array $selectedRegionIds = [];
+
+    /** @var array<int> */
+    public array $editRegionIds = [];
 
     /**
      * Shown exactly once right after a staff account is created — never
@@ -209,10 +223,16 @@ class StaffIndex extends Component
             }
         }
 
+        // v0.10.6 — sinkron wilayah bila teknisi (baris technicians sudah
+        // dibuat StaffService::syncTechnicianStatus di dalam create()).
+        if ($this->role === StaffService::TECHNICIAN_ROLE) {
+            $service->syncTechnicianRegions($result['user'], $this->selectedRegionIds);
+        }
+
         $this->generatedPassword = $result['generated_password'];
         $this->generatedPasswordForName = $result['user']->name;
 
-        $this->reset(['name', 'email', 'phone', 'role', 'showCreateForm', 'wantsReferrer', 'referrerType']);
+        $this->reset(['name', 'email', 'phone', 'role', 'showCreateForm', 'wantsReferrer', 'referrerType', 'selectedRegionIds']);
     }
 
     public function edit(int $userId): void
@@ -225,11 +245,16 @@ class StaffIndex extends Component
         $this->editEmail = $user->email;
         $this->editPhone = $user->phone ?? '';
         $this->editRole = $user->roles->first()?->name ?? '';
+        // v0.10.6 — wilayah teknisi saat ini.
+        $technician = Technician::withoutGlobalScopes()->where('user_id', $user->id)->first();
+        $this->editRegionIds = $technician !== null
+            ? $technician->serviceRegions()->withoutGlobalScopes()->pluck('service_regions.id')->map(fn ($id) => (int) $id)->all()
+            : [];
     }
 
     public function cancelEdit(): void
     {
-        $this->reset(['editingUserId', 'editName', 'editEmail', 'editPhone', 'editRole']);
+        $this->reset(['editingUserId', 'editName', 'editEmail', 'editPhone', 'editRole', 'editRegionIds']);
     }
 
     public function updateStaff(StaffService $service): void
@@ -253,6 +278,12 @@ class StaffIndex extends Component
             'phone' => $this->editPhone,
             'role' => $this->editRole,
         ]);
+
+        // v0.10.6 — sinkron wilayah bila teknisi (role bisa baru saja berubah
+        // jadi teknisi; syncTechnicianStatus di update() sudah membuat barisnya).
+        if ($this->editRole === StaffService::TECHNICIAN_ROLE) {
+            $service->syncTechnicianRegions($user->fresh(), $this->editRegionIds);
+        }
 
         $this->cancelEdit();
     }
@@ -363,12 +394,28 @@ class StaffIndex extends Component
             ->orderBy('name')
             ->paginate(15);
 
+        // v0.10.6 — peta user_id → nama wilayah teknisi (kolom "Wilayah").
+        $tenantId = auth()->user()->tenant_id;
+        $techByUser = Technician::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->whereIn('user_id', $staff->pluck('id'))
+            ->with('serviceRegions')
+            ->get()
+            ->keyBy('user_id');
+        $regionsByUser = $staff->mapWithKeys(fn ($u) => [
+            $u->id => ($techByUser->get($u->id)?->serviceRegions->pluck('name')->all()) ?? [],
+        ]);
+
         return view('livewire.staff.staff-index', [
             'staff' => $staff,
             'roles' => Role::orderBy('name')->pluck('name'),
             'canManage' => auth()->user()->can('create', User::class),
             'referrerEligibleRoles' => self::REFERRER_ELIGIBLE_ROLES,
             'referrerTypes' => ReferrerType::cases(),
+            // v0.10.6 — Wilayah Layanan untuk form teknisi + kolom list.
+            'serviceRegions' => ServiceRegion::where('tenant_id', $tenantId)->orderBy('name')->get(),
+            'regionsByUser' => $regionsByUser,
+            'technicianRole' => StaffService::TECHNICIAN_ROLE,
         ]);
     }
 

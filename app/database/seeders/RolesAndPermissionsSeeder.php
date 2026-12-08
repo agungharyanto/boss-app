@@ -83,8 +83,11 @@ class RolesAndPermissionsSeeder extends Seeder
     {
         Permission::firstOrCreate(['name' => 'outage.view', 'guard_name' => 'web']);
         Permission::firstOrCreate(['name' => 'outage.manage', 'guard_name' => 'web']);
+        // v0.10.6 — master Wilayah Layanan (admin-tier saja).
+        Permission::firstOrCreate(['name' => 'service_regions.view', 'guard_name' => 'web']);
+        Permission::firstOrCreate(['name' => 'service_regions.manage', 'guard_name' => 'web']);
 
-        $this->giveToAdminTier(['outage.view', 'outage.manage']);
+        $this->giveToAdminTier(['outage.view', 'outage.manage', 'service_regions.view', 'service_regions.manage']);
 
         foreach (['customer_service', 'teknisi'] as $role) {
             Role::findByName($role, 'web')->givePermissionTo('outage.view');

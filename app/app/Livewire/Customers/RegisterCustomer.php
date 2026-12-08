@@ -6,6 +6,7 @@ use App\Models\CommissionRate;
 use App\Models\Customer;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Models\ServiceRegionVillage;
 use App\Services\Billing\SubscriptionFeeService;
 use App\Services\RegistrationService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
@@ -75,6 +76,17 @@ class RegisterCustomer extends Component
     public float $devicePurchasePrice = 0;
 
     public bool $paidInField = false;
+
+    // v0.10.6 — Alamat Pemasangan.
+    public bool $installSameAsKtp = true;
+
+    public string $installAddressDetail = '';
+
+    public string $installVillage = '';
+
+    public string $installDistrict = '';
+
+    public string $installRegency = '';
 
     public function mount(SubscriptionFeeService $feeService): void
     {
@@ -179,6 +191,13 @@ class RegisterCustomer extends Component
             'devicePurchasePrice' => ['numeric', 'min:0'],
         ]);
 
+        // v0.10.6 — Alamat Pemasangan: desa wajib bila BEDA dari KTP.
+        if (! $this->installSameAsKtp) {
+            $this->validate(['installVillage' => ['required', 'string', 'max:255']], [
+                'installVillage.required' => 'Desa/kelurahan pemasangan wajib diisi bila alamat pemasangan berbeda dari KTP.',
+            ]);
+        }
+
         $customer = $service->register([
             'name' => $data['name'],
             'phone_number' => $data['phone_number'],
@@ -197,6 +216,12 @@ class RegisterCustomer extends Component
             'device_monthly_rent' => $this->deviceMonthlyRent,
             'device_purchase_price' => $this->devicePurchasePrice,
             'paid_in_field' => $this->paidInField,
+        ], [
+            'install_same_as_ktp' => $this->installSameAsKtp,
+            'install_address_detail' => $this->installAddressDetail,
+            'install_village' => $this->installVillage,
+            'install_district' => $this->installDistrict,
+            'install_regency' => $this->installRegency,
         ]);
 
         session()->flash('status', "Pelanggan {$customer->name} berhasil diregistrasi.");
@@ -234,6 +259,24 @@ class RegisterCustomer extends Component
             'availablePackages' => PppPackage::where('is_active', true)->orderBy('name')->get(),
             'schemeOptions' => $state['options'],
             'showSchemeField' => $state['show'],
+            'villageSuggestions' => $this->villageSuggestions(),
         ]);
+    }
+
+    /**
+     * Saran desa: dari master Wilayah Layanan + nilai install_village yang sudah
+     * pernah dipakai (tenant ini).
+     *
+     * @return list<string>
+     */
+    private function villageSuggestions(): array
+    {
+        $tenantId = auth()->user()->tenant_id;
+        $master = ServiceRegionVillage::where('tenant_id', $tenantId)->pluck('village_name');
+        $used = Customer::withoutGlobalScopes()->where('tenant_id', $tenantId)
+            ->whereNotNull('install_village')->where('install_village', '!=', '')
+            ->distinct()->pluck('install_village');
+
+        return $master->merge($used)->unique()->sort()->values()->all();
     }
 }

@@ -9,6 +9,7 @@ use App\Models\CpeActionLog;
 use App\Models\Customer;
 use App\Models\Referrer;
 use App\Models\ResellerUser;
+use App\Models\ServiceRegion;
 use App\Models\Technician;
 use App\Models\User;
 use App\Models\WorkOrder;
@@ -328,6 +329,29 @@ class StaffService
     public function findTechnicianFor(User $user): ?Technician
     {
         return Technician::withoutGlobalScopes()->where('user_id', $user->id)->first();
+    }
+
+    /**
+     * v0.10.6 — sinkron Wilayah Layanan teknisi (dipakai v0.10.7 @mention).
+     * Hanya untuk user yang memang teknisi (punya baris technicians); hanya
+     * wilayah milik tenant user yang di-sync (abaikan id asing).
+     *
+     * @param  array<int>  $regionIds
+     */
+    public function syncTechnicianRegions(User $user, array $regionIds): void
+    {
+        $technician = $this->findTechnicianFor($user);
+        if ($technician === null) {
+            return;
+        }
+
+        $valid = ServiceRegion::withoutGlobalScopes()
+            ->where('tenant_id', $user->tenant_id)
+            ->whereIn('id', array_map('intval', $regionIds))
+            ->pluck('id')
+            ->all();
+
+        $technician->serviceRegions()->sync($valid);
     }
 
     /**

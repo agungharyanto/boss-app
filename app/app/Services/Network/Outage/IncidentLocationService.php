@@ -10,6 +10,7 @@ use App\Models\Odp;
 use App\Models\OltDevice;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentCustomer;
+use App\Models\ServiceRegionVillage;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -408,8 +409,31 @@ class IncidentLocationService
             return null;
         }
 
-        $areas = Customer::withoutGlobalScopes()
+        $customers = Customer::withoutGlobalScopes()
             ->whereIn('id', $customerIds)
+            ->get(['tenant_id', 'install_village_normalized', 'address']);
+
+        // v0.10.6 — utamakan Wilayah Layanan terpetakan dari desa pemasangan
+        // terstruktur (install_village_normalized → service_region_villages),
+        // baru jatuh ke heuristik parse alamat KTP. Tanpa inject
+        // CustomerRegionResolver (hindari DI melingkar: resolver meng-inject
+        // service ini).
+        $tenantId = (int) ($customers->first()->tenant_id ?? 0);
+        $normByRegion = $tenantId > 0
+            ? ServiceRegionVillage::where('service_region_villages.tenant_id', $tenantId)
+                ->join('service_regions', 'service_regions.id', '=', 'service_region_villages.service_region_id')
+                ->pluck('service_regions.name', 'service_region_villages.village_name_normalized')
+            : collect();
+
+        $regionNames = $customers
+            ->map(fn ($c) => $normByRegion->get((string) $c->install_village_normalized))
+            ->filter()
+            ->all();
+        if ($regionNames !== []) {
+            return $this->dominantValue($regionNames);
+        }
+
+        $areas = $customers
             ->pluck('address')
             ->map(fn ($a) => $this->areaFromAddress((string) $a))
             ->filter()

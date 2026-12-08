@@ -326,6 +326,10 @@
                 auth()->user()->can('outage.manage')
                     ? ['route' => 'web.settings.outage', 'label' => __('Outage Engine')]
                     : null,
+                // v0.10.6 — master Wilayah Layanan.
+                auth()->user()->can('service_regions.manage')
+                    ? ['route' => 'web.settings.service-regions', 'label' => __('Wilayah Layanan')]
+                    : null,
             ]),
         ],
     ];

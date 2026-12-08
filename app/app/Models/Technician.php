@@ -39,6 +39,12 @@ class Technician extends Model
         return $query->where('status', TechnicianStatus::Active);
     }
 
+    /** v0.10.6 — Wilayah Layanan yang ditangani teknisi ini. */
+    public function serviceRegions(): BelongsToMany
+    {
+        return $this->belongsToMany(ServiceRegion::class, 'technician_service_regions');
+    }
+
     public function reseller(): BelongsTo
     {
         return $this->belongsTo(Reseller::class);

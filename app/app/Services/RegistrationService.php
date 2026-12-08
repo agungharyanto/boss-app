@@ -11,6 +11,7 @@ use App\Models\PppPackage;
 use App\Models\Referrer;
 use App\Services\Billing\SubscriptionFeeService;
 use App\Services\Installation\WorkOrderService;
+use App\Services\Network\Outage\CustomerInstallAddressService;
 use Illuminate\Support\Facades\DB;
 
 class RegistrationService
@@ -20,6 +21,7 @@ class RegistrationService
         private readonly SubscriptionService $subscriptionService,
         private readonly WorkOrderService $workOrderService,
         private readonly SubscriptionFeeService $subscriptionFees,
+        private readonly CustomerInstallAddressService $installAddress,
     ) {}
 
     /**
@@ -69,9 +71,13 @@ class RegistrationService
      * @param  ?array{ppp_package_id: int, scheduled_visit_at: ?string}  $subscription
      * @param  ?array<string, mixed>  $fees
      */
-    public function register(array $data, ?Referrer $registeredBy = null, ?string $scheme = null, ?array $subscription = null, ?array $fees = null): Customer
+    public function register(array $data, ?Referrer $registeredBy = null, ?string $scheme = null, ?array $subscription = null, ?array $fees = null, ?array $installAddress = null): Customer
     {
-        $customer = DB::transaction(function () use ($data, $registeredBy, $scheme, $subscription, $fees) {
+        // v0.10.6 — field install_* bukan kolom create langsung; diterapkan
+        // lewat CustomerInstallAddressService setelah customer dibuat.
+        unset($data['install_same_as_ktp'], $data['install_address_detail'], $data['install_village'], $data['install_district'], $data['install_regency']);
+
+        $customer = DB::transaction(function () use ($data, $registeredBy, $scheme, $subscription, $fees, $installAddress) {
             $customer = Customer::create([
                 ...$data,
                 'status' => CustomerStatus::Prospek,
@@ -81,6 +87,11 @@ class RegistrationService
                     : RegistrationChannel::Admin,
                 'referred_by_referrer_id' => $registeredBy?->id,
             ]);
+
+            // v0.10.6 — alamat pemasangan. Diisi dari section form/API bila ada;
+            // bila tidak, default same_as_ktp=true (desa dari parse alamat KTP),
+            // needs_review=false (registrasi baru = sudah dikonfirmasi admin).
+            $this->installAddress->applyFromInput($customer, $installAddress ?? ['install_same_as_ktp' => true]);
 
             if ($registeredBy !== null) {
                 $this->commissionAttribution->createPendingLedger($customer, $registeredBy, $scheme);

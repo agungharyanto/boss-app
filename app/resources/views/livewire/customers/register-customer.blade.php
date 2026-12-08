@@ -23,9 +23,44 @@
         </div>
 
         <div>
-            <label class="block text-sm font-medium text-gray-700">Alamat</label>
+            <label class="block text-sm font-medium text-gray-700">Alamat (KTP)</label>
             <textarea wire:model="address" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm"></textarea>
             @error('address') <span class="text-sm text-red-600">{{ $message }}</span> @enderror
+        </div>
+
+        {{-- v0.10.6 — Alamat Pemasangan --}}
+        <div class="rounded-md border border-gray-200 p-3 space-y-2">
+            <div class="font-medium text-sm">Alamat Pemasangan</div>
+            <label class="inline-flex items-center gap-2 text-sm">
+                <input type="checkbox" wire:model.live="installSameAsKtp" class="rounded border-gray-300">
+                Sama dengan alamat KTP
+            </label>
+            @unless ($installSameAsKtp)
+                <div>
+                    <label class="block text-xs text-gray-600">Alamat detail (jalan/RT/RW/patokan)</label>
+                    <textarea wire:model="installAddressDetail" rows="2" class="mt-1 block w-full rounded-md border-gray-300 text-sm"></textarea>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                        <label class="block text-xs text-gray-600">Desa/Kelurahan *</label>
+                        <input type="text" list="install-village-suggest" wire:model="installVillage" class="mt-1 block w-full rounded-md border-gray-300 text-sm">
+                        <datalist id="install-village-suggest">
+                            @foreach ($villageSuggestions as $vs)<option value="{{ $vs }}">@endforeach
+                        </datalist>
+                        @error('installVillage') <span class="text-xs text-red-600">{{ $message }}</span> @enderror
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-600">Kecamatan</label>
+                        <input type="text" wire:model="installDistrict" class="mt-1 block w-full rounded-md border-gray-300 text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-600">Kabupaten/Kota</label>
+                        <input type="text" wire:model="installRegency" class="mt-1 block w-full rounded-md border-gray-300 text-sm">
+                    </div>
+                </div>
+            @else
+                <p class="text-xs text-gray-500">Desa/kecamatan/kabupaten pemasangan akan diisi otomatis dari alamat KTP (bisa dirapikan di Detail Pelanggan).</p>
+            @endunless
         </div>
 
         <div class="grid grid-cols-2 gap-3">

@@ -57,6 +57,15 @@ class Customer extends Model
         // pon_interface/onu_id/sn), HANYA relevan is_test_fixture=true.
         // Lihat App\Services\Network\TestCredentialSyncService.
         'test_onu_metadata',
+        // v0.10.6 — alamat PEMASANGAN terstruktur (address = KTP, tak diubah).
+        'install_same_as_ktp',
+        'install_address_detail',
+        'install_village',
+        'install_village_normalized',
+        'install_district',
+        'install_regency',
+        'install_address_needs_review',
+        'install_address_updated_at',
     ];
 
     protected function casts(): array
@@ -73,6 +82,9 @@ class Customer extends Model
             'referral_locked' => 'boolean',
             'is_test_fixture' => 'boolean',
             'test_onu_metadata' => 'array',
+            'install_same_as_ktp' => 'boolean',
+            'install_address_needs_review' => 'boolean',
+            'install_address_updated_at' => 'datetime',
         ];
     }
 

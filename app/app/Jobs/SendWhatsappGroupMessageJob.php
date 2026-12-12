@@ -74,7 +74,13 @@ class SendWhatsappGroupMessageJob implements ShouldQueue
             $response = $this->sendToGateway($hmac, $log);
 
             if ($response->successful()) {
-                $log->update(['status' => WhatsappMessageStatus::Sent, 'sent_at' => now()]);
+                // v0.10.7 — simpan message_id gateway (StanzaID) sbg induk
+                // reply-threading tiket/alert berikutnya.
+                $log->update([
+                    'status' => WhatsappMessageStatus::Sent,
+                    'sent_at' => now(),
+                    'gateway_message_id' => $response->json('data.message_id') ?: null,
+                ]);
 
                 return;
             }
@@ -122,14 +128,27 @@ class SendWhatsappGroupMessageJob implements ShouldQueue
             return $this->sendMediaToGateway($hmac, $log, $sessionKey, (string) $baseUrl);
         }
 
-        $body = json_encode([
+        $payload = [
             // phone_number berisi JID grup mentah untuk baris jenis ini —
             // lihat docblock WhatsappMessageLog model. Field HTTP tujuan
             // adalah group_jid (kontrak endpoint /send-group), bukan
             // phone_number — namanya sengaja beda dari nama kolom DB.
             'group_jid' => $log->phone_number,
             'message' => $log->rendered_content,
-        ], JSON_THROW_ON_ERROR);
+        ];
+
+        // v0.10.7 — reply (quote) + @mention opsional. Tanpa ini → pesan polos
+        // (perilaku lama, kompatibel mundur di gateway).
+        if (! empty($log->quoted_message_id)) {
+            $payload['quoted_message_id'] = $log->quoted_message_id;
+            $payload['quoted_participant'] = (string) $log->quoted_participant;
+            $payload['quoted_text'] = (string) $log->quoted_text;
+        }
+        if (! empty($log->mentions)) {
+            $payload['mentioned_phones'] = array_values($log->mentions);
+        }
+
+        $body = json_encode($payload, JSON_THROW_ON_ERROR);
 
         $timestamp = time();
         $signature = $hmac->sign($body, $timestamp);

@@ -42,6 +42,9 @@ class OutageSetting extends Model
         'inquiry_reply_timeout_minutes',
         'mass_inquiry_sample_size',
         'mass_power_threshold',
+        // v0.10.7 (K4) — ringkasan tiket massal.
+        'ticket_digest_threshold',
+        'ticket_digest_window_minutes',
         'followup_extend_minutes',
         'intentional_long_until',
         'inquiry_max_help_resend',

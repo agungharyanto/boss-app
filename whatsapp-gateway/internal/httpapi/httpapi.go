@@ -58,6 +58,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /sessions/{sessionKey}/logout", s.withHMAC(s.handleLogout))
 	mux.HandleFunc("POST /sessions/{sessionKey}/send", s.withHMAC(s.handleSend))
 	mux.HandleFunc("GET /sessions/{sessionKey}/groups", s.withHMAC(s.handleListGroups))
+	// v0.10.7 — peserta sebuah grup (?group_jid=...) untuk validasi @mention.
+	mux.HandleFunc("GET /sessions/{sessionKey}/group-participants", s.withHMAC(s.handleGroupParticipants))
 	mux.HandleFunc("POST /sessions/{sessionKey}/send-group", s.withHMAC(s.handleSendGroup))
 	// v0.10.3 — grup teknisi 2 arah. Allowlist JID grup inbound (global, bukan
 	// per-sesi) + kirim poll ke grup.
@@ -458,9 +460,35 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	writeEnvelope(w, http.StatusOK, true, "OK", map[string]interface{}{"groups": groups})
 }
 
+// handleGroupParticipants — v0.10.7. Peserta sebuah grup via ?group_jid=...
+func (s *Server) handleGroupParticipants(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("sessionKey")
+	groupJID := r.URL.Query().Get("group_jid")
+	if groupJID == "" {
+		writeEnvelope(w, http.StatusUnprocessableEntity, false, "group_jid is required", nil)
+
+		return
+	}
+
+	participants, err := s.manager.GroupParticipants(key, groupJID)
+	if err != nil {
+		slog.Error("failed to get group participants", "sessionKey", key, "groupJid", groupJID, "err", err)
+		writeEnvelope(w, http.StatusBadGateway, false, err.Error(), nil)
+
+		return
+	}
+
+	writeEnvelope(w, http.StatusOK, true, "OK", map[string]interface{}{"participants": participants})
+}
+
 type sendGroupRequest struct {
 	GroupJID string `json:"group_jid"`
 	Message  string `json:"message"`
+	// v0.10.7 — reply (quote) + @mention opsional. Kosong → pesan polos.
+	QuotedMessageID   string   `json:"quoted_message_id"`
+	QuotedParticipant string   `json:"quoted_participant"`
+	QuotedText        string   `json:"quoted_text"`
+	MentionedPhones   []string `json:"mentioned_phones"`
 }
 
 // handleSendGroup — v0.26.4. Endpoint TERPISAH dari handleSend (bukan
@@ -479,7 +507,18 @@ func (s *Server) handleSendGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.manager.SendGroupMessage(key, req.GroupJID, req.Message); err != nil {
+	var opts *session.GroupSendOptions
+	if req.QuotedMessageID != "" || len(req.MentionedPhones) > 0 {
+		opts = &session.GroupSendOptions{
+			QuotedMessageID:   req.QuotedMessageID,
+			QuotedParticipant: req.QuotedParticipant,
+			QuotedText:        req.QuotedText,
+			MentionedPhones:   req.MentionedPhones,
+		}
+	}
+
+	messageID, err := s.manager.SendGroupMessage(key, req.GroupJID, req.Message, opts)
+	if err != nil {
 		slog.Error("failed to send group message", "sessionKey", key, "groupJid", req.GroupJID, "err", err)
 
 		// "permanent": true — hasil pembacaan langsung source whatsmeow
@@ -499,5 +538,7 @@ func (s *Server) handleSendGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeEnvelope(w, http.StatusOK, true, "Sent", nil)
+	// v0.10.7 — message_id dikembalikan supaya Laravel bisa menyimpan
+	// gateway_message_id (induk reply-threading tiket/alert).
+	writeEnvelope(w, http.StatusOK, true, "Sent", map[string]interface{}{"message_id": messageID})
 }

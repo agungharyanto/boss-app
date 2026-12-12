@@ -5,9 +5,13 @@ namespace App\Services\Network\Outage;
 use App\Enums\WhatsappEventType;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentEvent;
-use App\Services\Whatsapp\WhatsappGatewayService;
+use App\Models\OutageSetting;
+use App\Models\OutageTicketDigest;
+use App\Models\WhatsappNotificationGroup;
 use App\Services\Whatsapp\WhatsappGroupRouter;
+use App\Services\Whatsapp\WhatsappSessionService;
 use App\Support\Outage\OutageLink;
+use Illuminate\Support\Facades\Cache;
 
 /**
  * v0.10.5 — tiket gangguan minimal (Terbuka → Ditangani → Selesai) pada
@@ -20,9 +24,11 @@ use App\Support\Outage\OutageLink;
 class OutageTicketService
 {
     public function __construct(
-        private readonly WhatsappGatewayService $gateway,
+        private readonly OutageGroupMessenger $messenger,
         private readonly WhatsappGroupRouter $router,
         private readonly IncidentLocationService $location,
+        private readonly TicketAssigneeResolver $assignees,
+        private readonly WhatsappSessionService $sessions,
     ) {}
 
     /**
@@ -41,14 +47,43 @@ class OutageTicketService
             'ticket_closed_at' => null,
         ])->save();
 
+        // v0.10.7 (K2) — tentukan + simpan teknisi tertugas.
+        $assignees = $this->assignees->resolve($incident);
+        $incident->forceFill(['ticket_assignees' => $assignees])->save();
+
         $this->logEvent($incident, 'system', 'ticket_opened', "Tiket {$incident->code} dibuka — {$reason}.");
+
+        // v0.10.7 (K4) — burst: > threshold tiket baru dalam window menit →
+        // tahan pesan individual, gabungkan ke ringkasan (dikirim per menit oleh
+        // sendPendingDigest).
+        if ($this->shouldDigest($incident)) {
+            $digest = $this->pendingDigestFor($incident->tenant_id);
+            $incident->forceFill(['ticket_digest_id' => $digest->id])->save();
+            $this->logEvent($incident, 'system', 'ticket_held_for_digest', "Tiket {$incident->code} ditahan untuk ringkasan massal.");
+
+            return;
+        }
+
+        $group = $this->group($incident);
+        if ($group === null) {
+            return;
+        }
 
         $who = $customerName !== null && $customerName !== '' ? $customerName : $this->location->label($incident);
         $link = OutageLink::detail($incident->code);
-        $msg = "🎫 Tiket {$incident->code} · {$this->location->label($incident)} · {$who} — {$reason}."
-            ."\nAmbil: {$incident->code} AMBIL."
+
+        // @mention teknisi tertugas yang ADALAH peserta grup; sisanya nama saja.
+        [$mentionLine, $mentionPhones] = $this->mentionAssignees($incident, $group, $assignees);
+
+        $msg = "🎫 Tiket {$incident->code} · {$this->location->label($incident)} · {$who} — {$reason}.";
+        if ($mentionLine !== '') {
+            $msg .= "\nTeknisi: {$mentionLine}";
+        }
+        $msg .= "\nAmbil: {$incident->code} AMBIL."
             ."\nDetail: {$link}";
-        $this->sendGroup($incident, $msg);
+
+        // Pesan tiket PERTAMA — jadi induk reply pesan tiket berikutnya.
+        $this->messenger->sendTicketMessage($incident, $group, $msg, $mentionPhones);
     }
 
     /** G#### AMBIL → Ditangani + penanggung jawab. */
@@ -133,21 +168,177 @@ class OutageTicketService
         return 'none';
     }
 
+    /** v0.10.7 — balasan grup ter-threading (dipakai K3 dari handler command). */
+    public function replyGroup(OutageIncident $incident, string $text): void
+    {
+        $this->sendGroup($incident, $text);
+    }
+
+    // ---- K4 ringkasan tiket massal -------------------------------------
+
+    /** Burst: tiket baru dalam window > threshold → tahan untuk ringkasan. */
+    private function shouldDigest(OutageIncident $incident): bool
+    {
+        $setting = OutageSetting::forTenant($incident->tenant_id);
+        $threshold = (int) ($setting->ticket_digest_threshold ?? 5);
+        $window = (int) ($setting->ticket_digest_window_minutes ?? 5);
+        if ($threshold <= 0) {
+            return false;
+        }
+
+        $recent = OutageIncident::withoutGlobalScopes()
+            ->where('tenant_id', $incident->tenant_id)
+            ->whereNotNull('ticket_opened_at')
+            ->where('ticket_opened_at', '>=', now()->subMinutes($window))
+            ->count();
+
+        return $recent > $threshold;
+    }
+
+    /** Digest terbuka (belum terkirim) untuk tenant; buat bila belum ada. */
+    private function pendingDigestFor(int $tenantId): OutageTicketDigest
+    {
+        $digest = OutageTicketDigest::where('tenant_id', $tenantId)
+            ->whereNull('message_log_id')
+            ->orderBy('id')
+            ->first();
+
+        return $digest ?? OutageTicketDigest::create(['tenant_id' => $tenantId]);
+    }
+
+    /**
+     * v0.10.7 (K4) — kirim SATU ringkasan untuk tiket tertahan (dipanggil tiap
+     * menit oleh OutageGroupConversationService::tick). Menyimpan log sbg induk
+     * reply (message_log_id → group_message_id setelah dipanen).
+     */
+    public function sendPendingDigest(int $tenantId, WhatsappNotificationGroup $group): void
+    {
+        $digest = OutageTicketDigest::where('tenant_id', $tenantId)
+            ->whereNull('message_log_id')
+            ->orderBy('id')
+            ->first();
+        if ($digest === null) {
+            return;
+        }
+
+        $incidents = OutageIncident::withoutGlobalScopes()
+            ->where('ticket_digest_id', $digest->id)
+            ->get();
+        if ($incidents->isEmpty()) {
+            return; // belum ada tiket tergabung — tunggu
+        }
+
+        $lines = ["🎫 {$incidents->count()} tiket gangguan baru:"];
+        $phones = [];
+        foreach ($incidents as $incident) {
+            $lines[] = "• {$incident->code} · {$this->location->label($incident)}";
+            foreach (($incident->ticket_assignees ?? []) as $a) {
+                if (($a['phone'] ?? null) !== null) {
+                    $phones[$a['phone']] = true;
+                }
+            }
+        }
+        $lines[] = 'Reply pesan ini + kode tiket (G####) untuk ambil/selesai.';
+
+        // Mention union teknisi terkait yang jadi peserta grup (sekali).
+        $participant = $this->participantPhones($group);
+        $mention = array_values(array_filter(array_keys($phones), fn ($p) => in_array($p, $participant, true)));
+        if ($mention !== []) {
+            $lines[] = 'Teknisi: '.implode(', ', array_map(fn ($p) => '@'.$p, $mention));
+        }
+
+        $log = $this->messenger->sendDigestMessage($group, $tenantId, implode("\n", $lines), $mention);
+        $digest->forceFill([
+            'message_log_id' => $log?->id,
+            'sent_at' => now(),
+        ])->save();
+    }
+
+    /** Daftar nama/mention teknisi tertugas (untuk pesan tolak K3). */
+    public function assigneeLabel(OutageIncident $incident): string
+    {
+        $names = collect($incident->ticket_assignees ?? [])
+            ->map(fn ($a) => $a['phone'] ? '@'.$a['phone'] : $a['name'])
+            ->all();
+
+        return $names === [] ? 'teknisi wilayah' : implode(' dan ', $names);
+    }
+
+    /** Apakah identity termasuk teknisi tertugas (by technician_id / user_id). */
+    public function isAssignee(OutageIncident $incident, array $identity): bool
+    {
+        $tid = $identity['technician_id'] ?? null;
+        $uid = $identity['user_id'] ?? null;
+        foreach (($incident->ticket_assignees ?? []) as $a) {
+            if (($tid !== null && (int) ($a['technician_id'] ?? 0) === (int) $tid)
+                || ($uid !== null && ($a['user_id'] ?? null) !== null && (int) $a['user_id'] === (int) $uid)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Semua pesan tiket LAIN (bukan yang pertama) = reply ter-threading. */
     private function sendGroup(OutageIncident $incident, string $text): void
+    {
+        $group = $this->group($incident);
+        if ($group === null) {
+            return;
+        }
+        $this->messenger->sendTicketMessage($incident, $group, $text);
+    }
+
+    private function group(OutageIncident $incident): ?WhatsappNotificationGroup
     {
         $group = $this->router->resolveStrict($incident->tenant_id, WhatsappEventType::OutageGroupAlert->value);
         if ($group === null) {
             $this->logEvent($incident, 'system', 'ticket_group_skipped', 'Pesan tiket ke grup dilewati — belum ada route grup gangguan.');
-
-            return;
         }
 
-        $this->gateway->buildAndQueueForGroup(
-            WhatsappEventType::OutageGroupAlert,
-            $incident->tenant_id,
-            $group->jid,
-            ['outage_message' => $text],
-            $group->session_key,
+        return $group;
+    }
+
+    /**
+     * @param  list<array{technician_id:int,user_id:?int,phone:?string,name:string}>  $assignees
+     * @return array{0: string, 1: list<string>} [barisTeks, nomorMention]
+     */
+    private function mentionAssignees(OutageIncident $incident, WhatsappNotificationGroup $group, array $assignees): array
+    {
+        if ($assignees === []) {
+            return ['', []];
+        }
+
+        $participantPhones = $this->participantPhones($group);
+        $parts = [];
+        $phones = [];
+        foreach ($assignees as $a) {
+            $phone = $a['phone'] ?? null;
+            if ($phone !== null && in_array($phone, $participantPhones, true)) {
+                $parts[] = '@'.$phone;
+                $phones[] = $phone;
+            } else {
+                $parts[] = $a['name'];
+                if ($phone !== null) {
+                    $this->logEvent($incident, 'system', 'ticket_mention_skipped', "Teknisi {$a['name']} belum anggota grup — disebut tanpa mention.", ['technician_id' => $a['technician_id']]);
+                }
+            }
+        }
+
+        return [implode(', ', $parts), $phones];
+    }
+
+    /** Nomor 62xxx peserta grup (cache 10 menit per grup). */
+    private function participantPhones(WhatsappNotificationGroup $group): array
+    {
+        return Cache::remember(
+            "outage:group-participants:{$group->session_key}:".md5($group->jid),
+            now()->addMinutes(10),
+            function () use ($group) {
+                $raw = $this->sessions->groupParticipants($group->session_key, $group->jid);
+
+                return array_values(array_filter(array_map(fn ($p) => $p['phone_number'] ?? null, $raw)));
+            },
         );
     }
 

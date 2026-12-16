@@ -11130,3 +11130,65 @@ kode bila teknisi punya > 1 tiket terbuka); gateway `GET group-participants`. Pe
 - **Keputusan strategi nomor WA SEBELUM notifikasi pelanggan dinyalakan:** (A) nomor CS di gateway tak resmi
   (risiko tinjauan/banned), (B) nomor khusus BOSS, (C) WhatsApp Business API resmi.
 - **Paralelisasi CR self-check** (`outage:evaluate` ±16-23 s karena connection request berurutan).
+
+## v0.10.0 Cluster Closure — Outage Engine (penutupan v0.10.8, 2026-12-16)
+
+Cluster v0.10.0 **DITUTUP 2026-12-16**. Penutupan dilabeli **v0.10.8** (pola v0.13.7/v0.23.9/v0.27.3/v0.28.6:
+docs + regresi penuh + potret cakupan + merge `develop`→`main`; tag penutupan `v0.10.8` dibuat karena
+cluster v0.10 belum punya tag berlabel penutupan).
+
+**Ringkasan arsitektur Outage Engine (satu sumber kebenaran, detail per sub-versi di section v0.10.1–v0.10.7 di atas):**
+- **Deteksi status koneksi** — `outage:evaluate` (tiap menit) + `outage:vlan9-sweep` (tiap 5 menit, penentu
+  Down berkala). radacct (koneksi Eloquent `radius` TERPISAH, baca-silang di PHP — bukan cross-DB join
+  BOSS-009) → PPPoE up/down. Untuk yang PPPoE down / perlu konfirmasi: VLAN 9 (jalur manajemen TR-069) lewat
+  VPN, **urutan hemat router**: (1) `/net/probe` olt-sidecar (ICMP+TCP ke PORT ConnectionRequestURL,
+  mayoritas 58000); (2) connection request GenieACS paralel (HTTP ~5s, NBI internal ~2s, task 202 dihapus,
+  maks 20/siklus); (3) HANYA gagal 1&2 & belum down → SATU sesi API per NAS (lease+ARP+arp-ping). Status
+  berasal dari SWEEP, dipertahankan `evaluate` selama ≤2× interval (anti-flapping); radacct up MENGALAHKAN
+  VLAN 9 down.
+- **Status link** (`customer_link_states.status`, 1 baris/subscription Active): online, online_vlan9,
+  online_external, pppoe_check, pppoe_issue, selfcheck_manual, down, down_stale (>24 jam tanpa sinyal — tak
+  buka insiden/korelasi), suspect, unmonitored, checking.
+- **Self-check PPPoE** (`OutageSelfCheckService`, mode off/simulasi/otomatis) — hanya MENULIS pada
+  `otomatis` (recreate WAN CT-COM / tempel ulang radcheck); guard berlapis + cooldown; tanpa reboot.
+- **Insiden + korelasi** (`OutageIncident`/`OutageLinkTransition`/`IncidentCorrelator`); scope customer
+  (individual) / vlan/odp/nas/area_unknown (massal); lokasi via `IncidentLocationService` (region_name →
+  nama OLT non-hostname → desa/kelurahan; hostname TAK PERNAH tampil di WA).
+- **Grup teknisi 2-arah** (`OutageGroupConversationService`, `outage:group-conversation`): alert poll/teks/
+  reply, ganti pilihan (vote terbaru menang), ETA/pengingat T-5/SELESAI, allowlist grup gateway, otorisasi
+  anggota grup. v0.10.7: utas reply/quote per tiket + @mention teknisi per KODE kelurahan + K3/K4/K5.
+- **Tiket minimal** (`outage_incidents.ticket_status`): open/in_progress/done/cancelled; `G#### AMBIL`/
+  `SELESAI`; dibuka dari alur pelanggan/grup.
+- **Notif pelanggan 1-arah** (`OutageCustomerNotifier`, v0.10.4) + **pertanyaan 2-arah** (`OutageCustomerConversationService`, v0.10.5) — event di luar `autoEvents`, kelas urgent `CustomerAutoSendGate`
+  (lewati opt-out/saklar/template/sesi/pemutus TETAP berlaku, termasuk **Mode Uji**). Teks dari Template WA
+  Gateway grup "Gangguan". `customer_notify_mode` off/uji/aktif.
+- **Wilayah per kelurahan resmi Kemendagri** (v0.10.6) — `reg_provinces/regencies/districts/villages`
+  (lokal, tanpa API luar); pencocokan teknisi↔pelanggan via KODE kelurahan (`technician_villages` +
+  `customers.install_village_code`), BUKAN nama. Link WA absolut via `App\Support\Outage\OutageLink`.
+
+**Saklar aman yang berlaku saat penutupan (tenant 1):** `outage_enabled` ON, `group_alert_enabled` **OFF**
+(nyalakan lagi hanya setelah sesi WA tersambung ulang), `selfcheck_mode` **simulasi**, `customer_notify_mode`
+**uji**, Notifikasi Otomatis (`customer_auto_notify_enabled`) OFF, Mode Uji (`invoice_pdf_test_mode_enabled`)
+ON. Sesi WA "direct" `logged_out` (butuh pairing ulang manual setelah tinjauan WhatsApp selesai).
+
+**Backlog cluster v0.10.0 (gabungan):**
+- **Utang uji live v0.10.7** (5 skenario grup WA); **pairing ulang sesi "direct"** setelah tinjauan WhatsApp;
+  **nyalakan kembali `group_alert_enabled`** setelah tersambung; **keputusan strategi nomor WA** (A nomor CS
+  tak resmi / B nomor khusus BOSS / C WhatsApp Business API resmi) sebelum notifikasi pelanggan dinyalakan;
+  grup asli masih bernama "Gangguan Jaringan" bila belum diganti (label BOSS internal, JID yang menentukan).
+- **113 pelanggan tanpa CRU**; **pemetaan port ODP ~0** (lokasi insiden scope ODP bergantung ini);
+  **GPS pelanggan 0**; **pelanggan tanpa kode kelurahan pemasangan** (~187 dari 556); `region_name`
+  `c300.kaliwungu` perlu nama wilayah ramah.
+- **>60.000 task GenieACS lama + faults** perlu retensi/pembersihan (TERPISAH dari Outage); **retensi
+  `radacct`** belum ada.
+- **Simpan webhook WA mentah sebelum diproses** (pesan masuk hilang saat deploy/error — fire-and-forget);
+  **link `WorkOrderDispatchService` (temporarySignedRoute) bergantung host request** (pakai pola `OutageLink`);
+  **pesan grup teknisi belum lewat template WA**; **paralelisasi CR self-check**.
+- **Pivot `technician_service_regions` lama + kolom teks parse alamat lama** hapus setelah seragam;
+  **pembaruan berkala data Kemendagri** (ganti CSV + seed).
+- **Infra sisa (saat migrasi server):** peer yatim `peers/nas-2.conf` (`172.23.195.3/32`); env WG lama tak
+  dipakai (`TR069_/OLT_MANAGEMENT_SUBNET`, `WG_NAS_GATEWAY_IP`); masquerade `src=10.1.16.0/20` vestigial di
+  ro-hotspot.
+- **3 isu Pint pra-ada** (CustomerIndex/LegacyDeviceMatcherService/CpeDeviceDatatableControllerTest);
+  **InvoicePdfTest flaky** (nama faker ber-apostrof `&#039;`, lolos terisolasi — jangan ubah blade);
+  **error pra-ada Fortify `RegisterViewResponse`** (binding view registrasi).

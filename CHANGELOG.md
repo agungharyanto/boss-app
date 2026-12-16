@@ -3,6 +3,40 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.8 — Penutupan Cluster v0.10.0 Outage Engine (regresi penuh + potret cakupan)
+
+Sub-versi penutup cluster Outage Engine. Tanpa perubahan kode (docs + closure).
+Merged `develop`→`main`, tagged `v0.10.8` (2026-12-16).
+
+**Regresi penuh** (SQLite in-memory via `docker compose run boss-app`, menjangkau
+`radius_db`/`vpn_pki`/tz Asia/Jakarta): **3122 test, 9596 asersi, 0 gagal, 0 error**
+(11 PHPUnit deprecation notice non-gagal; ~28,5 menit). Tak ada kegagalan
+`InvoicePdfTest` pada run ini. `go test ./...` gateway:
+hijau (httpapi + session ok). pytest olt-sidecar: **176 passed**.
+
+**Potret cakupan (read-only, 2026-12-16):**
+
+- **Status link** (528 subscription Active, 1 baris `customer_link_states`/subscription):
+  online 206 · online_vlan9 95 · online_external 7 · pppoe_check 0 · pppoe_issue 2 ·
+  selfcheck_manual 20 · down 9 · down_stale 34 · suspect 20 · unmonitored 135 · checking 0.
+- **CPE/pelanggan:** ber-GenieACS (`genieacs_device_id`, proxy "ber-CRU") 385/420 CPE ·
+  ber-`mgmt_mac` 346/420 · subscription ber-port ODP 0 · ber-kode kelurahan pemasangan
+  369/556 · `install_address_needs_review` 176 · ber-GPS 0.
+- **Teknisi:** 3 (firman, Yusuf, Sahrul) — masing-masing 14 kelurahan.
+- **Insiden 30 hari:** total 543 — individual (scope=customer) 505, massal 38
+  (nas 26, vlan 7, area_unknown 5), verified 307.
+- **Tiket:** 543 insiden semua tanpa tiket (`ticket_status` NULL) — belum ada alur grup/
+  pelanggan nyata yang membuka tiket.
+- **Notif/pertanyaan pelanggan:** `outage_customer_notifications` inquiry simulated
+  (non-test) 145, inquiry skipped (non-test) 4 [artefak v0.10.5, bukan data uji];
+  sent `is_test` = 0. `outage_customer_conversations` 0 baris (held/TEST dibersihkan).
+- **Durasi:** `outage:evaluate` ~0.6 s (run ini states segar → probe/cr=0; historis
+  ±16-23 s saat banyak perlu connection request); `outage:vlan9-sweep` self-gated saat
+  diukur (interval 5 menit belum jatuh tempo).
+
+Ringkasan arsitektur Outage Engine + saklar aman + backlog cluster gabungan ada di
+CLAUDE.md (section "v0.10.0 Cluster Closure").
+
 ## v0.10.7 — Outage Engine: Utas Reply Tiket + @mention Teknisi per Kelurahan (K3/K4/K5)
 
 Sub-versi ketujuh cluster Outage. **DITUTUP TERPAKSA TANPA UJI LIVE WHATSAPP** —

@@ -16,6 +16,7 @@ use App\Services\Billing\PaymentInstructionsService;
 use App\Services\Company\CompanyProfileService;
 use App\Services\Payment\PaymentService;
 use App\Support\Whatsapp\CustomerAutoSendDecision;
+use App\Support\Whatsapp\GroupReplyContext;
 use App\Support\Whatsapp\InvoiceSendContext;
 use App\Support\Whatsapp\OutageSendContext;
 use App\Support\Whatsapp\WhatsappAttachment;
@@ -357,6 +358,7 @@ class WhatsappGatewayService
         array $variables,
         string $sessionKey = 'direct',
         ?WhatsappAttachment $attachment = null,
+        ?GroupReplyContext $reply = null,
     ): ?WhatsappMessageLog {
         // v0.13.4.4 — kirim grup SELALU lewat sesi milik grup (session_key),
         // bukan reseller_id WO. reseller_id (untuk log + resolve template
@@ -384,6 +386,11 @@ class WhatsappGatewayService
             'template_id' => $template->id,
             'rendered_content' => $rendered,
             'attachment' => $attachment?->toArray(),
+            // v0.10.7 — reply/mention threading (kosong = pesan polos).
+            'quoted_message_id' => $reply?->quotedMessageId,
+            'quoted_participant' => $reply?->quotedParticipant,
+            'quoted_text' => $reply?->quotedText,
+            'mentions' => ($reply !== null && $reply->mentionedPhones !== []) ? array_values($reply->mentionedPhones) : null,
             'status' => WhatsappMessageStatus::Queued,
             'queued_at' => now(),
         ]);

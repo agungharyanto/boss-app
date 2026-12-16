@@ -40,6 +40,12 @@ class WhatsappMessageLog extends Model
         // v0.13.5.3 — pelaku kirim MANUAL (admin); null = otomatis/sistem.
         'sent_by_user_id',
         'rendered_content',
+        // v0.10.7 — threading pesan grup (reply/mention).
+        'gateway_message_id',
+        'quoted_message_id',
+        'quoted_participant',
+        'quoted_text',
+        'mentions',
         'attachment',
         'status',
         // v0.13.5.3 — baris hasil "Mode Uji" (dikirim ke nomor uji, bukan
@@ -57,6 +63,7 @@ class WhatsappMessageLog extends Model
             'event_type' => WhatsappEventType::class,
             'status' => WhatsappMessageStatus::class,
             'attachment' => 'array',
+            'mentions' => 'array',
             'is_test' => 'boolean',
             'queued_at' => 'datetime',
             'sent_at' => 'datetime',

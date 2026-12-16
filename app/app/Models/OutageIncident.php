@@ -46,6 +46,11 @@ class OutageIncident extends Model
         'ticket_assigned_user_id',
         'ticket_assigned_label',
         'ticket_closed_at',
+        // v0.10.7 — threading tiket.
+        'ticket_message_id',
+        'ticket_message_log_id',
+        'ticket_assignees',
+        'ticket_digest_id',
     ];
 
     protected function casts(): array
@@ -69,6 +74,7 @@ class OutageIncident extends Model
             'group_messages_sent' => 'integer',
             'ticket_opened_at' => 'datetime',
             'ticket_closed_at' => 'datetime',
+            'ticket_assignees' => 'array',
         ];
     }
 
@@ -85,6 +91,12 @@ class OutageIncident extends Model
     public function assignedUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'ticket_assigned_user_id');
+    }
+
+    // v0.10.7 — ringkasan tiket massal (K4) yang jadi induk reply.
+    public function ticketDigest(): BelongsTo
+    {
+        return $this->belongsTo(OutageTicketDigest::class, 'ticket_digest_id');
     }
 
     public function conversations(): HasMany

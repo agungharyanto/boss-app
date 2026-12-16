@@ -11,7 +11,9 @@ use App\Models\OutageIncident;
 use App\Models\OutageIncidentCustomer;
 use App\Models\OutageIncidentEvent;
 use App\Models\OutageSetting;
+use App\Models\OutageTicketDigest;
 use App\Models\Technician;
+use App\Models\User;
 use App\Models\WhatsappNotificationGroup;
 use App\Services\Whatsapp\WhatsappGatewayService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
@@ -78,6 +80,7 @@ class OutageGroupConversationService
         private readonly OutageCustomerNotifier $customerNotifier,
         private readonly OutageCustomerInquiryService $customerInquiry,
         private readonly OutageTicketService $tickets,
+        private readonly OutageGroupMessenger $messenger,
     ) {}
 
     /**
@@ -88,6 +91,10 @@ class OutageGroupConversationService
         $setting = OutageSetting::forTenant($tenantId);
 
         $stats = ['alerts' => 0, 'timeouts' => 0, 'reminders' => 0, 'recoveries' => 0, 'skipped_no_route' => false];
+
+        // v0.10.7 — panen id induk async (ticket_message_id / digest) dari log
+        // yang sudah terkirim, supaya reply-threading berikutnya punya induk.
+        $this->messenger->harvestPendingParents($tenantId);
 
         // Pesan pulih diproses TERLEPAS dari saklar (insiden yang percakapannya
         // sudah dibuka sebelumnya layak diberi penutup walau saklar baru mati).
@@ -147,6 +154,9 @@ class OutageGroupConversationService
                 }
             }
         }
+
+        // v0.10.7 (K4) — kirim SATU ringkasan per menit untuk tiket tertahan.
+        $this->tickets->sendPendingDigest($tenantId, $group);
 
         return $stats;
     }
@@ -359,9 +369,33 @@ class OutageGroupConversationService
             return; // bukan jawaban yang dikenali — abaikan
         }
 
-        $incident = $this->findIncidentForAnswer($tenantId, $pollMessageId, $quotedMessageId, $answer['code'] ?? null);
-        if ($incident === null) {
-            return;
+        // v0.10.7 (K5) — perintah tiket (AMBIL/SELESAI) TANPA kode & TANPA reply
+        // & TANPA poll: > 1 tiket terbuka → minta kode; tepat 1 → terapkan;
+        // 0 → jatuh ke resolusi normal (obrolan biasa diabaikan bila null).
+        $isTicketCmd = in_array($answer['action'] ?? null, ['AMBIL', 'SELESAI'], true);
+        $noTarget = empty($answer['code'])
+            && ($quotedMessageId === null || $quotedMessageId === '')
+            && ($pollMessageId === null || $pollMessageId === '');
+
+        if ($isTicketCmd && $noTarget) {
+            $openTickets = OutageIncident::withoutGlobalScopes()
+                ->where('tenant_id', $tenantId)
+                ->whereIn('ticket_status', [OutageIncident::TICKET_OPEN, OutageIncident::TICKET_IN_PROGRESS])
+                ->get();
+            if ($openTickets->count() > 1) {
+                $this->askForTicketCode($group);
+
+                return;
+            }
+            $incident = $openTickets->first(); // 1 → pakai; 0 → null
+            if ($incident === null) {
+                return;
+            }
+        } else {
+            $incident = $this->findIncidentForAnswer($tenantId, $pollMessageId, $quotedMessageId, $answer['code'] ?? null);
+            if ($incident === null) {
+                return;
+            }
         }
 
         $identity = $this->resolveResponderIdentity($tenantId, $responder);
@@ -378,13 +412,46 @@ class OutageGroupConversationService
         // v0.10.5 — AMBIL tiket (di luar alur vote poll). Hanya bila ada tiket
         // aktif (open/in_progress).
         if (($answer['action'] ?? null) === 'AMBIL') {
-            if ($this->tickets->hasActiveTicket($incident)) {
-                $this->tickets->assign($incident, $identity);
-            } else {
+            if (! $this->tickets->hasActiveTicket($incident)) {
                 $this->logEvent($incident, 'technician', 'ticket_ambil_no_ticket', "AMBIL {$incident->code} diabaikan — tidak ada tiket aktif.", $identity);
+
+                return;
             }
 
+            // v0.10.7 (K3) — hanya teknisi tertugas (atau admin override) yang
+            // boleh AMBIL.
+            if (! $identity['is_admin'] && ! $this->tickets->isAssignee($incident, $identity)) {
+                $this->tickets->replyGroup($incident, "Tiket {$incident->code} ditugaskan ke {$this->tickets->assigneeLabel($incident)}. Untuk mengalihkan, minta admin.");
+                $this->logEvent($incident, 'technician', 'ticket_ambil_rejected', "AMBIL {$incident->code} ditolak — {$this->who($identity)} bukan teknisi tertugas.", $identity);
+
+                return;
+            }
+            if ($identity['is_admin'] && ! $this->tickets->isAssignee($incident, $identity)) {
+                $this->logEvent($incident, 'admin', 'ticket_ambil_override', "AMBIL {$incident->code} oleh admin {$this->who($identity)} (override — bukan teknisi tertugas).", $identity);
+            }
+
+            $this->tickets->assign($incident, $identity);
+
             return;
+        }
+
+        // v0.10.7 (K3) — SELESAI pada tiket yang SUDAH diambil: hanya pengambil
+        // (ticket_assigned_user_id) atau admin yang boleh menutup.
+        if (($answer['action'] ?? null) === 'SELESAI'
+            && $incident->ticket_status === OutageIncident::TICKET_IN_PROGRESS) {
+            $isTaker = $incident->ticket_assigned_user_id !== null
+                && ($identity['user_id'] ?? null) !== null
+                && (int) $incident->ticket_assigned_user_id === (int) $identity['user_id'];
+            if (! $isTaker && ! $identity['is_admin']) {
+                $taker = $incident->ticket_assigned_label ?: 'penanggung jawab';
+                $this->tickets->replyGroup($incident, "Tiket {$incident->code} sedang ditangani {$taker}. Hanya pengambil (atau admin) yang bisa menandai SELESAI.");
+                $this->logEvent($incident, 'technician', 'ticket_selesai_rejected', "SELESAI {$incident->code} ditolak — {$this->who($identity)} bukan pengambil.", $identity);
+
+                return;
+            }
+            if (! $isTaker && $identity['is_admin']) {
+                $this->logEvent($incident, 'admin', 'ticket_selesai_override', "SELESAI {$incident->code} oleh admin {$this->who($identity)} (override).", $identity);
+            }
         }
 
         // v0.10.4 — begitu notifikasi PELANGGAN diterbitkan (customer_notified_at
@@ -582,11 +649,30 @@ class OutageGroupConversationService
         }
 
         if ($quotedMessageId !== null && $quotedMessageId !== '') {
+            // v0.10.7 (K1) — reply ke pesan alert (group_message_id/poll) ATAU
+            // pesan tiket (ticket_message_id) menautkan ke insiden.
             $found = $base()->where(function ($q) use ($quotedMessageId) {
-                $q->where('group_message_id', $quotedMessageId)->orWhere('group_poll_id', $quotedMessageId);
+                $q->where('group_message_id', $quotedMessageId)
+                    ->orWhere('group_poll_id', $quotedMessageId)
+                    ->orWhere('ticket_message_id', $quotedMessageId);
             })->first();
             if ($found !== null) {
                 return $found;
+            }
+
+            // Reply ke pesan RINGKASAN (digest) K4: bisa menaungi > 1 tiket.
+            // Kembalikan null di sini (butuh kode) kecuali tepat satu tiket di
+            // digest itu — K5 ditangani pemanggil.
+            $digest = OutageTicketDigest::where('tenant_id', $tenantId)
+                ->where('group_message_id', $quotedMessageId)
+                ->first();
+            if ($digest !== null) {
+                $inDigest = $base()->where('ticket_digest_id', $digest->id)->get();
+                if ($inDigest->count() === 1) {
+                    return $inDigest->first();
+                }
+
+                return null; // > 1 tiket di ringkasan → butuh kode (K4/K5)
             }
         }
 
@@ -663,10 +749,12 @@ class OutageGroupConversationService
 
         // v0.10.5 — AMBIL tiket (teknisi mengambil tanggung jawab). Dicek sebelum
         // SELESAI agar "AMBIL" tidak salah terbaca.
-        if (preg_match('/\bambil\b/i', $t)) {
+        // v0.10.7 (K1) — sinonim perintah tiket tanpa kode: "otw" → AMBIL,
+        // "done" → SELESAI (selain "ambil"/"saya ambil"/"selesai"/"beres").
+        if (preg_match('/\b(ambil|otw)\b/i', $t)) {
             return ['action' => 'AMBIL', 'eta' => null, 'code' => $code];
         }
-        if (preg_match('/\b(selesai|beres)\b/i', $t)) {
+        if (preg_match('/\b(selesai|beres|done)\b/i', $t)) {
             return ['action' => 'SELESAI', 'eta' => null, 'code' => $code];
         }
         if (preg_match('/\bbelum\b/i', $t)) {
@@ -755,17 +843,24 @@ class OutageGroupConversationService
             return false;
         }
 
-        $this->gateway->buildAndQueueForGroup(
-            WhatsappEventType::OutageGroupAlert,
-            $incident->tenant_id,
-            $group->jid,
-            ['outage_message' => $text],
-            $group->session_key,
-        );
+        // v0.10.7 (K1) — pesan insiden massal = reply ke pesan alert/poll induk.
+        $this->messenger->sendIncidentMessage($incident, $group, $text);
 
         $this->recordSent($incident, 'text');
 
         return true;
+    }
+
+    /** v0.10.7 (K5) — minta kode tiket (plain, tanpa insiden spesifik). */
+    private function askForTicketCode(WhatsappNotificationGroup $group): void
+    {
+        $this->gateway->buildAndQueueForGroup(
+            WhatsappEventType::OutageGroupAlert,
+            $group->tenant_id,
+            $group->jid,
+            ['outage_message' => 'Ada lebih dari satu tiket terbuka. Sebutkan kode tiket (G####) atau reply pesan tiketnya.'],
+            $group->session_key,
+        );
     }
 
     private function withinBudget(OutageIncident $incident, WhatsappNotificationGroup $group): bool
@@ -845,6 +940,7 @@ class OutageGroupConversationService
         $technicianId = null;
         $technicianName = null;
         $userId = null;
+        $isAdmin = false;
 
         if ($phone !== null && ! $isLid) {
             $normalized = WhatsappPhone::normalize($phone);
@@ -858,6 +954,16 @@ class OutageGroupConversationService
                 $technicianName = $technician->name;
                 $userId = $technician->user_id;
             }
+
+            // v0.10.7 (K3) — admin override: User tenant ini yang punya
+            // outage.manage dan nomornya cocok (walau bukan teknisi).
+            $admin = User::where('tenant_id', $tenantId)
+                ->get()
+                ->first(fn ($u) => $u->phone !== null && WhatsappPhone::normalize($u->phone) === $normalized && $u->can('outage.manage'));
+            if ($admin !== null) {
+                $isAdmin = true;
+                $userId ??= $admin->id;
+            }
         }
 
         return [
@@ -867,6 +973,7 @@ class OutageGroupConversationService
             'technician_id' => $technicianId,
             'technician_name' => $technicianName,
             'user_id' => $userId,
+            'is_admin' => $isAdmin,
         ];
     }
 

@@ -220,6 +220,37 @@ class WhatsappSessionService
     }
 
     /**
+     * v0.10.7 — peserta sebuah grup (untuk validasi @mention: teknisi tertugas
+     * yang BUKAN peserta → nama tanpa mention). Mengembalikan array peserta
+     * mentah [{jid, phone_number, is_admin}, ...]; [] bila gagal.
+     */
+    public function groupParticipants(string $sessionKey, string $groupJid): array
+    {
+        $baseUrl = config('services.whatsapp_gateway.url');
+        if (! $baseUrl) {
+            Log::warning('WhatsappSessionService: services.whatsapp_gateway.url not configured, cannot fetch group participants.');
+
+            return [];
+        }
+
+        $timestamp = time();
+        $signature = $this->hmac->sign('', $timestamp);
+
+        $response = Http::withHeaders([
+            'X-Whatsapp-Timestamp' => (string) $timestamp,
+            'X-Whatsapp-Signature' => $signature,
+        ])->get(rtrim((string) $baseUrl, '/')."/sessions/{$sessionKey}/group-participants", ['group_jid' => $groupJid]);
+
+        if (! $response->successful()) {
+            Log::warning("WhatsappSessionService: failed to fetch group participants for session_key={$sessionKey}, HTTP {$response->status()}.");
+
+            return [];
+        }
+
+        return (array) $response->json('participants', []);
+    }
+
+    /**
      * whatsapp:check-session-health's hourly reconciliation — actively
      * pulls GET /sessions rather than only relying on connection.update
      * webhooks, in case a webhook delivery was missed.

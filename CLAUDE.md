@@ -11090,3 +11090,43 @@ hasil `pluck`/`keyBy` (bug nyata ditemukan 2×: StaffIndex `regionsByUser`, Inci
 ~170-180 pelanggan tanpa `install_village_code` (sisa saat tutup — diisi bertahap via Detail/Seragamkan);
 pembaruan berkala data Kemendagri (ganti CSV + seed); filter kelurahan level-individual di Daftar Pelanggan
 (saat ini filter per-grup Wilayah Layanan + "perlu dicek").
+
+## Outage Engine — Utas Reply Tiket + @mention Teknisi per Kelurahan (v0.10.7 — DITUTUP TERPAKSA tanpa uji live WA)
+
+Sub-versi ketujuh cluster Outage. **DITUTUP TERPAKSA tanpa uji live WhatsApp** (keputusan Agung 2026-12-16):
+nomor CS Bajastu dalam masa tinjauan WhatsApp sejak 2026-12-13 → pairing ulang memicu tinjauan lagi, jadi 5
+skenario uji HP menjadi UTANG UJI (backlog). Fitur lolos test otomatis (SQLite 572 + `go test` gateway),
+tetapi jalur grup WA 2-arah **belum diverifikasi terhadap grup/HP sungguhan**. Merged `develop`→`main`,
+tagged `v0.10.7` (2026-12-16).
+
+**Isi:** utas reply/quote per tiket/insiden (`quoted_message_id`; gateway `send-group` kini mengembalikan
+`message_id` + terima `quoted`/`mention`); @mention teknisi per KODE kelurahan pemasangan
+(`CustomerRegionResolver`/`technician_villages`, fallback semua teknisi aktif); K3 (tolak perintah tiket dari
+teknisi non-tertugas, admin override); K4 (ringkasan tunggal bila > 5 tiket terbuka / 5 menit); K5 (minta
+kode bila teknisi punya > 1 tiket terbuka); gateway `GET group-participants`. Perbaikan N+1 `outage:evaluate`
+(`c458d7a`, 655→158 query). Bump whatsmeow.
+
+**GOTCHA whatsmeow — WAJIB untuk setiap pemeliharaan/pairing gateway ke depan:**
+- **"Client outdated (405)" = versi klien whatsmeow yang dipin ditolak server WhatsApp** (floor versi
+  dinaikkan server). Perbaikannya **bump whatsmeow** ke pseudo-version lebih baru (`go get go.mau.fi/whatsmeow@latest`
+  + `go mod tidy`); biasanya API kompatibel (nol perubahan kode Go). Jadi **gateway harus memakai whatsmeow
+  mutakhir** — versi lama perlahan membusuk jadi 405. v0.10.7 bump `20260904` → `20261209`.
+- **401 `<failure location="atn" reason="401"/>` "logged out from another device" = WA sungguh men-logout
+  kredensial tersimpan** (perangkat tertaut dicabut dari sisi WA). whatsmeow **otomatis MENGHAPUS device dari
+  store** saat ini (perilaku upstream — BUKAN logout manual kita). Akibat: sesi perlu **pairing ulang penuh
+  (scan QR / kode pairing) oleh manusia** — rollback image TIDAK menolong (store sudah kosong di kedua image).
+  Ini kondisi STOP-untuk-pairing; jangan auto-rollback, laporkan ke Agung.
+- **JANGAN pairing BERULANG nomor CS saat/selepas tinjauan WhatsApp** — tiap pairing ulang berisiko memicu/
+  memperpanjang tinjauan. Untuk uji otomasi WA, **gunakan nomor TERPISAH** (bukan nomor CS produksi) — lihat
+  keputusan strategi nomor WA di backlog.
+
+**Backlog v0.10.7 (utang uji + tindak lanjut):**
+- **Utang uji live 5 skenario:** (1) tiket + @mention teknisi, (2) reply "ambil" tanpa kode, (3) tolak
+  perintah non-tertugas (K3), (4) "selesai" satu balasan, (5) minta kode bila 2 tiket terbuka (K5).
+- **Pairing ulang sesi "direct"** setelah tinjauan WhatsApp selesai (sesi `logged_out`, store whatsmeow
+  kosong — butuh scan QR/kode manual oleh Agung). Image rollback: `whatsapp-gateway:pre-whatsmeow-bump-2026-12-13`
+  + `whatsapp-gateway:pre-v10.7-2026-12-13`.
+- **Nyalakan kembali `group_alert_enabled`** (tenant 1) SETELAH sesi tersambung lagi (sekarang sengaja OFF).
+- **Keputusan strategi nomor WA SEBELUM notifikasi pelanggan dinyalakan:** (A) nomor CS di gateway tak resmi
+  (risiko tinjauan/banned), (B) nomor khusus BOSS, (C) WhatsApp Business API resmi.
+- **Paralelisasi CR self-check** (`outage:evaluate` ±16-23 s karena connection request berurutan).

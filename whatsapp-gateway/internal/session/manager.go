@@ -555,28 +555,95 @@ func (m *Manager) resolveSendableEntry(key string) (*entry, error) {
 	return e, nil
 }
 
-// sendToJID — v0.26.4, diekstrak dari SendMessage() lama. Inti kirim yang
-// GENUINELY generic (client.SendMessage() whatsmeow menerima types.JID
-// apa pun, individu maupun grup) — satu-satunya titik yang benar-benar
-// memanggil whatsmeow untuk mengirim pesan teks, dipakai SendMessage() DAN
-// SendGroupMessage() supaya timeout/error-handling tidak pernah drift
-// antara dua jalur.
-func (m *Manager) sendToJID(e *entry, jid types.JID, message string) error {
+// GroupSendOptions — v0.10.7. Opsi kirim teks grup: reply (quote) ke pesan
+// tiket/alert induk + @mention teknisi. Semua field opsional — kosong/ nil =
+// pesan polos (kompatibel mundur persis perilaku lama).
+type GroupSendOptions struct {
+	QuotedMessageID   string   // StanzaID pesan yang di-reply
+	QuotedParticipant string   // JID/nomor pengirim pesan yang di-reply (kosong → JID bot sendiri)
+	QuotedText        string   // teks pesan yang di-reply (untuk preview quote)
+	MentionedPhones   []string // nomor 62xxx yang di-@mention (teks sudah memuat "@62xxx" dari pemanggil)
+}
+
+func (o *GroupSendOptions) isEmpty() bool {
+	return o == nil || (o.QuotedMessageID == "" && len(o.MentionedPhones) == 0)
+}
+
+// sendToJID — v0.10.7: mengembalikan message_id (resp.ID) + mendukung opsi
+// quote/mention. opts kosong → waE2E.Message{Conversation} polos seperti dulu.
+func (m *Manager) sendToJID(e *entry, jid types.JID, message string, opts *GroupSendOptions) (string, error) {
 	ctx, cancel := context.WithTimeout(m.ctx, sendTimeout)
 	defer cancel()
 
-	msg := &waE2E.Message{Conversation: proto.String(message)}
+	ownJID := ""
+	if e.client.Store.ID != nil {
+		ownJID = e.client.Store.ID.ToNonAD().String()
+	}
+	msg := buildTextMessage(ownJID, message, opts)
 
-	_, err := e.client.SendMessage(ctx, jid, msg)
+	resp, err := e.client.SendMessage(ctx, jid, msg)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("send timeout after %s", sendTimeout)
+			return "", fmt.Errorf("send timeout after %s", sendTimeout)
 		}
 
-		return err
+		return "", err
 	}
 
-	return nil
+	return resp.ID, nil
+}
+
+// buildTextMessage — fungsi MURNI (tanpa *Manager/koneksi) supaya bisa dites
+// independen: polos (Conversation) bila tanpa opsi; ExtendedTextMessage +
+// ContextInfo bila ada quote/mention. ownJID = JID bot sendiri (dipakai sbg
+// Participant default saat quoted_participant kosong, mis. reply ke pesan
+// tiket yang BOSS kirim sendiri).
+func buildTextMessage(ownJID, message string, opts *GroupSendOptions) *waE2E.Message {
+	if opts.isEmpty() {
+		return &waE2E.Message{Conversation: proto.String(message)}
+	}
+
+	ci := &waE2E.ContextInfo{}
+
+	if opts.QuotedMessageID != "" {
+		participant := opts.QuotedParticipant
+		if participant == "" {
+			participant = ownJID
+		} else if participant != "" && !containsAt(participant) {
+			// Nomor polos → JID individu.
+			participant = jidnorm.BuildJID(jidnorm.NormalizeIndonesian(participant)).String()
+		}
+		ci.StanzaID = proto.String(opts.QuotedMessageID)
+		if participant != "" {
+			ci.Participant = proto.String(participant)
+		}
+		ci.QuotedMessage = &waE2E.Message{Conversation: proto.String(opts.QuotedText)}
+	}
+
+	if len(opts.MentionedPhones) > 0 {
+		jids := make([]string, 0, len(opts.MentionedPhones))
+		for _, p := range opts.MentionedPhones {
+			jids = append(jids, jidnorm.BuildJID(jidnorm.NormalizeIndonesian(p)).String())
+		}
+		ci.MentionedJID = jids
+	}
+
+	return &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        proto.String(message),
+			ContextInfo: ci,
+		},
+	}
+}
+
+func containsAt(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '@' {
+			return true
+		}
+	}
+
+	return false
 }
 
 // SendMessage — padanan sendMessage() Node. Normalisasi nomor (fix v0.9.6)
@@ -590,7 +657,9 @@ func (m *Manager) SendMessage(key, phoneNumber, message string) error {
 	normalized := jidnorm.NormalizeIndonesian(phoneNumber)
 	jid := jidnorm.BuildJID(normalized)
 
-	return m.sendToJID(e, jid, message)
+	_, err = m.sendToJID(e, jid, message, nil)
+
+	return err
 }
 
 // SendGroupMessage — v0.26.4. BEDA TOTAL dari SendMessage(): groupJIDString
@@ -603,18 +672,20 @@ func (m *Manager) SendMessage(key, phoneNumber, message string) error {
 // Parse lewat types.ParseJID() resmi whatsmeow, lalu guard EKSPLISIT
 // Server harus "g.us" — defense-in-depth di sisi Go, jangan cuma percaya
 // request dari Laravel sudah genuinely JID grup.
-func (m *Manager) SendGroupMessage(key, groupJIDString, message string) error {
+// v0.10.7 — mengembalikan message_id (disimpan Laravel sbg gateway_message_id
+// untuk reply-threading) + menerima opsi quote/mention. opts nil → polos.
+func (m *Manager) SendGroupMessage(key, groupJIDString, message string, opts *GroupSendOptions) (string, error) {
 	e, err := m.resolveSendableEntry(key)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	jid, err := parseGroupJID(groupJIDString)
 	if err != nil {
-		return err
+		return "", err
 	}
 
-	return m.sendToJID(e, jid, message)
+	return m.sendToJID(e, jid, message, opts)
 }
 
 // parseGroupJID — diekstrak dari SendGroupMessage() SENGAJA sebagai fungsi
@@ -698,6 +769,53 @@ func IsPermanentGroupSendError(err error) bool {
 type GroupSummary struct {
 	JID  string `json:"jid"`
 	Name string `json:"name"`
+}
+
+// GroupParticipantInfo — v0.10.7. Peserta grup untuk validasi @mention di sisi
+// Laravel (teknisi tertugas yang BUKAN peserta → nama tanpa mention).
+type GroupParticipantInfo struct {
+	JID         string `json:"jid"`          // JID utama (LID atau phone)
+	PhoneNumber string `json:"phone_number"` // nomor 62xxx bila diketahui, else ""
+	IsAdmin     bool   `json:"is_admin"`
+}
+
+// GroupParticipants — v0.10.7. Daftar peserta sebuah grup (GetGroupInfo).
+// PhoneNumber diisi bila whatsmeow bisa me-resolve nomor; LID-only → "".
+func (m *Manager) GroupParticipants(key, groupJIDString string) ([]GroupParticipantInfo, error) {
+	e, err := m.resolveSendableEntry(key)
+	if err != nil {
+		return nil, err
+	}
+
+	jid, err := parseGroupJID(groupJIDString)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(m.ctx, sendTimeout)
+	defer cancel()
+
+	info, err := e.client.GetGroupInfo(ctx, jid)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]GroupParticipantInfo, 0, len(info.Participants))
+	for _, p := range info.Participants {
+		phone := ""
+		if !p.PhoneNumber.IsEmpty() && p.PhoneNumber.Server == types.DefaultUserServer {
+			phone = p.PhoneNumber.User
+		} else if p.JID.Server == types.DefaultUserServer {
+			phone = p.JID.User
+		}
+		out = append(out, GroupParticipantInfo{
+			JID:         p.JID.String(),
+			PhoneNumber: phone,
+			IsAdmin:     p.IsAdmin || p.IsSuperAdmin,
+		})
+	}
+
+	return out, nil
 }
 
 // ListGroups — v0.26.4. Daftar SEMUA grup yang nomor bot session ini sudah

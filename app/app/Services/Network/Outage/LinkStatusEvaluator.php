@@ -762,10 +762,18 @@ class LinkStatusEvaluator
             }
         }
 
-        CustomerLinkState::withoutGlobalScopes()->updateOrCreate(
-            ['subscription_id' => $sub->id],
-            $attrs,
-        );
+        // v0.10.7 — $prev sudah di-preload (satu query untuk seluruh tenant di
+        // atas), jadi hindari SELECT per-pelanggan dari updateOrCreate DAN
+        // lewati write kalau tidak ada yang berubah (mayoritas pelanggan stabil
+        // tiap siklus) — menutup N+1 write di jalur evaluate.
+        if ($prev !== null) {
+            $prev->forceFill($attrs);
+            if ($prev->isDirty()) {
+                $prev->save();
+            }
+        } else {
+            CustomerLinkState::withoutGlobalScopes()->create(array_merge(['subscription_id' => $sub->id], $attrs));
+        }
 
         if ($statusChanged) {
             OutageLinkTransition::withoutGlobalScopes()->create([

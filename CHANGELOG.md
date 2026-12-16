@@ -3,6 +3,46 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.7 — Outage Engine: Utas Reply Tiket + @mention Teknisi per Kelurahan (K3/K4/K5)
+
+Sub-versi ketujuh cluster Outage. **DITUTUP TERPAKSA TANPA UJI LIVE WHATSAPP** —
+nomor CS Bajastu sedang dalam masa tinjauan WhatsApp sejak 2026-12-13 (pairing
+ulang memicu tinjauan lagi), jadi lima skenario uji HP menjadi utang uji
+(backlog). Semua fitur lolos test otomatis (SQLite + `go test`), tetapi jalur
+grup WhatsApp 2-arah **belum diverifikasi terhadap grup/HP sungguhan** pada
+sub-versi ini. Merged `develop`→`main`, tagged `v0.10.7` (2026-12-16).
+
+- **Utas reply/quote per tiket/insiden:** balasan sistem di grup teknisi
+  mereferensikan pesan tiket/insiden asli (`quoted_message_id`) sehingga
+  percakapan membentuk utas, bukan daftar pesan datar. Gateway `send-group`
+  sekarang mengembalikan `message_id` (dulu fire-and-forget) dan menerima field
+  `quoted` (reply) + `mention` (daftar JID yang di-tag).
+- **@mention teknisi per KODE kelurahan pemasangan:** saat tiket dibuat/di-alert,
+  teknisi yang `technician_villages`-nya memuat `install_village_code` pelanggan
+  terdampak di-@mention (`CustomerRegionResolver`); fallback **semua teknisi
+  aktif** bila tak ada yang cocok. Pencocokan selalu via KODE kelurahan resmi,
+  bukan nama (banyak kelurahan bernama sama — lihat v0.10.6).
+- **K3 — otorisasi perintah tiket:** perintah `G#### AMBIL`/`SELESAI`/dll ditolak
+  bila pengirim BUKAN teknisi yang ditugaskan untuk tiket itu; admin (anggota
+  grup dengan permission admin) tetap boleh override.
+- **K4 — ringkasan anti-banjir:** bila > 5 tiket terbuka dalam jendela 5 menit,
+  kirim SATU pesan ringkasan alih-alih satu alert per tiket.
+- **K5 — minta kode bila ambigu:** teknisi yang punya > 1 tiket terbuka membalas
+  perintah tanpa `G####` → sistem meminta kode tiket eksplisit (menghindari
+  salah tiket).
+- **Gateway `GET group-participants`** untuk resolusi JID anggota grup.
+- **Perbaikan N+1 `outage:evaluate`** (`c458d7a`): `persist()` meng-preload
+  `$prev` seluruh tenant (satu query) lalu `forceFill` + `save()` hanya bila
+  `isDirty()` — menutup SELECT-per-pelanggan dari `updateOrCreate` DAN melewati
+  write untuk pelanggan stabil (mayoritas tiap siklus). 655→158 query.
+- **Bump whatsmeow `v0.0.0-20260904121843` → `v0.0.0-20261209130540`** (`fe1150e`):
+  memperbaiki "Client outdated (405)" (server WhatsApp menolak versi klien yang
+  dipin). Nol perubahan kode Go (API kompatibel); `go build`/`vet`/`gofmt`/`go
+  test` hijau.
+- **BELUM DIUJI LIVE** (utang uji, backlog): (1) tiket + @mention teknisi,
+  (2) reply "ambil" tanpa kode, (3) tolak perintah non-tertugas (K3),
+  (4) "selesai" satu balasan, (5) minta kode bila 2 tiket terbuka (K5).
+
 ## v0.10.6 — Outage Engine: Alamat Bertingkat Resmi + Wilayah Kerja Teknisi per Kelurahan
 
 Alamat diseragamkan dengan pilihan bertingkat resmi Kemendagri

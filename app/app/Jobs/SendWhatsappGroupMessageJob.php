@@ -76,10 +76,15 @@ class SendWhatsappGroupMessageJob implements ShouldQueue
             if ($response->successful()) {
                 // v0.10.7 — simpan message_id gateway (StanzaID) sbg induk
                 // reply-threading tiket/alert berikutnya.
+                // v0.10.9 — gateway mengembalikan message_id di TOP-LEVEL envelope
+                // (writeEnvelope: {success,message,data:null,meta,message_id}),
+                // konsisten dengan poll_message_id/pairing_code. Baca top-level
+                // dulu; fallback 'data.message_id' dipertahankan demi kompatibilitas
+                // bila bentuk respons berubah di masa depan.
                 $log->update([
                     'status' => WhatsappMessageStatus::Sent,
                     'sent_at' => now(),
-                    'gateway_message_id' => $response->json('data.message_id') ?: null,
+                    'gateway_message_id' => $response->json('message_id') ?: ($response->json('data.message_id') ?: null),
                 ]);
 
                 return;

@@ -11192,3 +11192,40 @@ ON. Sesi WA "direct" `logged_out` (butuh pairing ulang manual setelah tinjauan W
 - **3 isu Pint pra-ada** (CustomerIndex/LegacyDeviceMatcherService/CpeDeviceDatatableControllerTest);
   **InvoicePdfTest flaky** (nama faker ber-apostrof `&#039;`, lolos terisolasi — jangan ubah blade);
   **error pra-ada Fortify `RegisterViewResponse`** (binding view registrasi).
+
+## Outage Engine — Patch Uji Live v0.10.7 (v0.10.9, 2026-12-19)
+
+Patch cluster v0.10.0 dibuka kembali setelah uji live v0.10.7 (preseden v0.22.6-.8). Merged `develop`→`main`,
+tagged `v0.10.9`. Diuji Agung dari HP (grup "TEST Gangguan", insiden TEST G0634) & disetujui — **utang uji
+live v0.10.7 LUNAS**. Laravel-only (tanpa migrasi; gateway Go tidak diubah). Tiga perbaikan:
+`SendWhatsappGroupMessageJob` membaca `message_id` top-level; `handleGroupAnswer` tidak diam saat reply
+quoted tak cocok (jalur K5 + event `group_answer_unmatched_quote`); `OutageSettingService::baselineForGroupAlertToggle()`
+set baseline `now()` saat OFF→ON.
+
+**GOTCHA permanen (pakai ulang untuk setiap pembaca respons gateway WA + fitur WA baru):**
+- **Respons gateway WA memakai envelope `writeEnvelope(w, status, success, message, extra)` yang menaruh
+  field data UTAMA di TOP-LEVEL**, BERSAUDARA dengan `data` (yang justru `null`), bukan di dalamnya:
+  `message_id`, `poll_message_id`, `pairing_code`, `groups`, `participants`, `sessions`, `qr_code_data`,
+  `count`. **JANGAN baca `data.<x>`** untuk field-field ini — baca top-level (`$response->json('message_id')`).
+  Bug v0.10.7 lahir dari `SendWhatsappGroupMessageJob` membaca `data.message_id` → `gateway_message_id` NULL
+  → `ticket_message_id` tak ter-harvest → reply quoted tak cocok → **balasan grup DIAM**. 10 pembaca respons
+  lain diperiksa; hanya satu ini yang cacat (yang lain sudah top-level benar). Fallback `data.message_id`
+  dipertahankan hanya untuk kompatibilitas bentuk lama.
+- **Fitur WA 2-arah WAJIB diuji LIVE sebelum dianggap selesai** — bug v0.10.7 di atas NOL terlihat di test
+  otomatis (SQLite tak punya gateway sungguhan; respons gateway di-fake dengan bentuk yang salah,
+  mengunci bug sebagai "perilaku yang diharapkan"). Hanya terlihat saat insiden/reply nyata dari HP ke grup
+  sungguhan. Jalur grup/webhook 2-arah tidak boleh ditutup berdasarkan test hijau saja.
+- **`boss-worker` RestartCount tinggi = NORMAL, bukan crash loop** — `queue:work --max-time=3600` keluar
+  bersih (ExitCode 0) tiap jam by design, lalu `restart: unless-stopped` menghidupkannya lagi; worker baru
+  memuat kelas job terbaru. Jangan salah baca sebagai bug. (Kelas job baru/berubah → worker TETAP wajib
+  di-restart agar termuat — proses `queue:work` yang sudah jalan lama tidak membaca ulang file dari disk.)
+
+**Backlog v0.10.9:**
+- **Kosmetik K3:** pesan penolakan perintah tiket dari teknisi non-peserta grup menampilkan teknisi
+  tertugas yang BUKAN peserta grup sebagai **nomor mentah `@62…`** — seharusnya **nama saja** (seperti
+  pesan tiket). Bukan bug fungsional; belum diperbaiki.
+- **Buat grup asli "Gangguan Jaringan"** (bot + teknisi + admin) di WhatsApp, lalu ganti route kategori
+  `outage_group_alert` di `/settings/outage` dari "TEST Gangguan" ke grup produksi itu (label BOSS internal
+  hanya penamaan — JID yang menentukan tujuan).
+- **Keputusan strategi nomor WA (A/B/C) SEBELUM notifikasi pelanggan dinyalakan:** (A) nomor CS di gateway
+  tak resmi (risiko tinjauan/banned), (B) nomor khusus BOSS, (C) WhatsApp Business API resmi.

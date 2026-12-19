@@ -6,6 +6,7 @@ use App\Enums\WhatsappEventType;
 use App\Models\Customer;
 use App\Models\OutageIncident;
 use App\Models\OutageIncidentCustomer;
+use App\Models\OutageIncidentEvent;
 use App\Models\OutageTicketDigest;
 use App\Models\RegDistrict;
 use App\Models\RegProvince;
@@ -276,6 +277,79 @@ class OutageTicketThreadingTest extends TestCase
         app(OutageGroupMessenger::class)->harvestPendingParents($this->tenant->id);
 
         $this->assertSame('GW-SENT-99', $incident->refresh()->ticket_message_id);
+    }
+
+    // v0.10.9 — reply quoted yang TIDAK cocok ke insiden mana pun tidak boleh diam.
+
+    public function test_v0109_unmatched_quote_with_one_open_ticket_applies_and_logs_event(): void
+    {
+        $assignee = $this->technician('6281111111111', '33.01.01.2008');
+        $incident = $this->incidentWithCustomer('G0211', '33.01.01.2008');
+        $incident->forceFill([
+            'ticket_status' => OutageIncident::TICKET_OPEN,
+            'ticket_opened_at' => now(),
+            'ticket_message_id' => 'TICKET-MSG-REAL', // id tiket ASLI yang tersimpan
+            'ticket_assignees' => [['technician_id' => $assignee->id, 'user_id' => $assignee->user_id, 'phone' => '6281111111111', 'name' => $assignee->name]],
+        ])->save();
+
+        $sent = [];
+        $gateway = $this->capturingGateway($sent);
+        // Reply dengan quoted id yang TIDAK cocok (mis. ter-harvest gagal) +
+        // tepat 1 tiket terbuka → diarahkan ke tiket itu + AMBIL oleh tertugas.
+        $this->handler($gateway, $this->ticketService($gateway))
+            ->handleGroupAnswer($this->group, 'ambil', [], [], ['phone' => '6281111111111'], null, 'QUOTED-TAK-COCOK');
+
+        $this->assertSame(OutageIncident::TICKET_IN_PROGRESS, $incident->refresh()->ticket_status);
+        $this->assertTrue(
+            OutageIncidentEvent::where('incident_id', $incident->id)->where('kind', 'group_answer_unmatched_quote')->exists(),
+            'event group_answer_unmatched_quote tercatat'
+        );
+    }
+
+    public function test_v0109_unmatched_quote_with_multiple_open_tickets_asks_for_code(): void
+    {
+        foreach (['G0212', 'G0213'] as $code) {
+            $this->incidentWithCustomer($code, '33.01.01.2008')->forceFill([
+                'ticket_status' => OutageIncident::TICKET_OPEN, 'ticket_opened_at' => now(),
+            ])->save();
+        }
+
+        $sent = [];
+        $gateway = $this->capturingGateway($sent);
+        $this->handler($gateway, $this->ticketService($gateway))
+            ->handleGroupAnswer($this->group, 'ambil', [], [], ['phone' => '6281111111111'], null, 'QUOTED-TAK-COCOK');
+
+        $this->assertNotEmpty($sent);
+        $this->assertStringContainsString('kode tiket', $sent[count($sent) - 1]);
+    }
+
+    public function test_v0109_unmatched_quote_with_no_open_ticket_replies_not_found(): void
+    {
+        // Insiden ada tapi TANPA tiket aktif → 0 tiket terbuka.
+        $this->incidentWithCustomer('G0214', '33.01.01.2008');
+
+        $sent = [];
+        $gateway = $this->capturingGateway($sent);
+        $this->handler($gateway, $this->ticketService($gateway))
+            ->handleGroupAnswer($this->group, 'ambil', [], [], ['phone' => '6281111111111'], null, 'QUOTED-TAK-COCOK');
+
+        $this->assertNotEmpty($sent);
+        $this->assertStringContainsString('Tidak ada tiket terbuka', $sent[count($sent) - 1]);
+    }
+
+    public function test_v0109_regular_chat_stays_silent_even_with_quote(): void
+    {
+        $this->incidentWithCustomer('G0215', '33.01.01.2008')->forceFill([
+            'ticket_status' => OutageIncident::TICKET_OPEN, 'ticket_opened_at' => now(),
+        ])->save();
+
+        $sent = [];
+        $gateway = $this->capturingGateway($sent);
+        // Obrolan biasa (bukan kata perintah), meski me-reply → tetap diabaikan.
+        $this->handler($gateway, $this->ticketService($gateway))
+            ->handleGroupAnswer($this->group, 'terima kasih infonya', [], [], ['phone' => '6281111111111'], null, 'QUOTED-APAPUN');
+
+        $this->assertEmpty($sent, 'obrolan biasa → tidak ada balasan');
     }
 
     public function test_digest_sent_once_for_held_tickets(): void

@@ -3,6 +3,45 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.10.9 — Patch Uji Live v0.10.7: message_id grup + balasan grup tak diam + baseline alert otomatis
+
+Patch cluster v0.10.0 dibuka kembali (preseden v0.22.6-.8), memperbaiki temuan
+uji live v0.10.7 — bug yang hanya terlihat di live, bukan di test. Laravel-only:
+tanpa migrasi, gateway Go tidak diubah. Merged `develop`→`main`, tagged `v0.10.9`
+(2026-12-19).
+
+- **`message_id` kiriman grup dibaca TOP-LEVEL** (`SendWhatsappGroupMessageJob`):
+  `$response->json('message_id')` dengan fallback `data.message_id` untuk
+  kompatibilitas. Sebelumnya hanya membaca `data.message_id`, padahal envelope
+  gateway menaruh `message_id` (dan `poll_message_id`/`pairing_code`/`groups`/
+  `participants`) di top-level (bersaudara dengan `data`, bukan di dalamnya) →
+  `gateway_message_id` NULL → `OutageGroupMessenger` tak pernah menyalinnya ke
+  `incident.ticket_message_id` → reply quoted pelanggan/teknisi tak pernah cocok
+  → balasan diam. **10 pembaca respons gateway lain diperiksa** (qr_code_data,
+  pairing_code, groups, participants, sessions, poll_message_id, message,
+  permanent, dll) — semua sudah benar top-level; hanya `SendWhatsappGroupMessageJob`
+  yang cacat.
+- **Balasan grup tidak boleh berakhir diam** (`OutageGroupConversationService::
+  handleGroupAnswer`): bila `quoted_message_id` ada tetapi tidak cocok ke insiden
+  mana pun, diperlakukan seperti perintah tanpa kode/target → jalur K5
+  (`resolveTicketByOpenCount`: tepat 1 tiket terbuka → terapkan; > 1 → minta kode;
+  0 → balas singkat "Tidak ada tiket terbuka yang cocok.") + catat event
+  `group_answer_unmatched_quote`. Perintah valid yang tetap tak bisa diproses →
+  selalu ada balasan singkat (bukan diam). Obrolan biasa (bukan kata perintah)
+  tetap diabaikan.
+- **Baseline alert grup otomatis** (`OutageSettingService::baselineForGroupAlertToggle()`,
+  logika di service layer): saat `group_alert_enabled` berubah OFF→ON (lewat
+  `/settings/outage` maupun service), set `group_alert_baseline_at = now()` + catat
+  log perubahan — supaya insiden lama sebelum saklar dinyalakan tidak ikut di-alert.
+  ON→ON / OFF→OFF / ON→OFF tidak mengubah baseline.
+- **Uji live 2026-12-19 (Agung, dari HP)** — grup "TEST Gangguan", insiden TEST
+  G0634 (pelanggan contoh Sartiyah/Kaliwungu): tiket terkirim ke grup dengan daftar
+  teknisi; reply "ambil" tanpa kode → diterima (reply ke pesan tiket, admin
+  override); reply "Selesai" dari anggota non-pengambil → ditolak; reply "Ambil"
+  dari non-pengambil → ditolak dengan penanggung jawab; SELESAI oleh pengambil; minta
+  kode saat > 1 tiket terbuka. Disetujui — **utang uji live v0.10.7 LUNAS**.
+- Test terbatas `tests/Feature/Outage` + `tests/Feature/Whatsapp` hijau (486).
+
 ## v0.10.8 — Penutupan Cluster v0.10.0 Outage Engine (regresi penuh + potret cakupan)
 
 Sub-versi penutup cluster Outage Engine. Tanpa perubahan kode (docs + closure).

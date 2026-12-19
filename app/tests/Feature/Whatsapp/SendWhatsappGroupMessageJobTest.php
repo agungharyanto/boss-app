@@ -73,6 +73,54 @@ class SendWhatsappGroupMessageJobTest extends TestCase
         });
     }
 
+    /**
+     * v0.10.9 — bentuk respons ASLI gateway: message_id di TOP-LEVEL envelope
+     * (writeEnvelope: data=null), konsisten dengan poll_message_id/pairing_code.
+     * gateway_message_id WAJIB tersimpan (induk reply-threading tiket).
+     */
+    public function test_job_stores_gateway_message_id_from_top_level(): void
+    {
+        Http::fake([
+            'whatsapp-gateway-test/sessions/direct/send-group' => Http::response([
+                'success' => true,
+                'message' => 'Sent',
+                'data' => null,
+                'meta' => [],
+                'message_id' => 'STANZA-TOP-1',
+            ], 200),
+        ]);
+
+        $log = $this->groupLog();
+
+        $job = new SendWhatsappGroupMessageJob($log->id);
+        $job->withFakeQueueInteractions();
+        $job->handle(app(WhatsappHmac::class));
+
+        $log->refresh();
+        $this->assertSame(WhatsappMessageStatus::Sent, $log->status);
+        $this->assertSame('STANZA-TOP-1', $log->gateway_message_id);
+    }
+
+    /** v0.10.9 — fallback kompatibilitas: bila message_id bersarang di data. */
+    public function test_job_falls_back_to_data_message_id_for_compat(): void
+    {
+        Http::fake([
+            'whatsapp-gateway-test/sessions/direct/send-group' => Http::response([
+                'success' => true,
+                'message' => 'Sent',
+                'data' => ['message_id' => 'NESTED-2'],
+            ], 200),
+        ]);
+
+        $log = $this->groupLog();
+
+        $job = new SendWhatsappGroupMessageJob($log->id);
+        $job->withFakeQueueInteractions();
+        $job->handle(app(WhatsappHmac::class));
+
+        $this->assertSame('NESTED-2', $log->refresh()->gateway_message_id);
+    }
+
     public function test_job_releases_with_backoff_on_a_non_final_transient_failure(): void
     {
         Http::fake([

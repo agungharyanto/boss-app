@@ -6,6 +6,7 @@ use App\Enums\WhatsappEventType;
 use App\Models\OutageSetting;
 use App\Models\WhatsappGroupRoute;
 use App\Models\WhatsappNotificationGroup;
+use App\Services\Network\Outage\OutageSettingService;
 use App\Services\Whatsapp\WhatsappGroupGatewayClient;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -146,7 +147,7 @@ class OutageSettings extends Component
             ->get();
     }
 
-    public function save(WhatsappGroupGatewayClient $gatewayClient): void
+    public function save(WhatsappGroupGatewayClient $gatewayClient, OutageSettingService $settingService): void
     {
         abort_unless(Auth::user()?->can('outage.manage'), 403);
 
@@ -190,9 +191,9 @@ class OutageSettings extends Component
 
         $setting = OutageSetting::forTenant($tenantId);
 
-        // Baseline: set now() saat saklar OFF -> ON supaya hanya insiden yang
-        // dibuka setelah ini yang di-alert (insiden lama = baseline).
-        $turningOn = $this->group_alert_enabled && ! $setting->group_alert_enabled;
+        // v0.10.9 — baseline OFF -> ON ditentukan di service layer (+ dicatat
+        // log). Dipanggil SEBELUM update (membaca nilai lama group_alert_enabled).
+        $baselineOnToggle = $settingService->baselineForGroupAlertToggle($setting, $this->group_alert_enabled);
 
         // Validasi grup tujuan milik tenant + aktif (defense in depth).
         $group = null;
@@ -210,8 +211,8 @@ class OutageSettings extends Component
 
         // Pisahkan kolom outage_settings dari outage_group_id (bukan kolomnya).
         unset($data['outage_group_id']);
-        if ($turningOn) {
-            $data['group_alert_baseline_at'] = now();
+        if ($baselineOnToggle !== null) {
+            $data['group_alert_baseline_at'] = $baselineOnToggle;
         }
         $setting->update($data);
 

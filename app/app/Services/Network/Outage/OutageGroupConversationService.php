@@ -20,6 +20,7 @@ use App\Services\Whatsapp\WhatsappGroupGatewayClient;
 use App\Services\Whatsapp\WhatsappGroupRouter;
 use App\Support\Outage\OutageLink;
 use App\Support\WhatsappPhone;
+use Illuminate\Support\Facades\Log;
 
 /**
  * v0.10.3 — percakapan grup teknisi 2 arah untuk insiden MASSAL.
@@ -371,34 +372,48 @@ class OutageGroupConversationService
 
         // v0.10.7 (K5) — perintah tiket (AMBIL/SELESAI) TANPA kode & TANPA reply
         // & TANPA poll: > 1 tiket terbuka → minta kode; tepat 1 → terapkan;
-        // 0 → jatuh ke resolusi normal (obrolan biasa diabaikan bila null).
+        // 0 → balas "tidak ada tiket" (v0.10.9: tidak lagi diam).
         $isTicketCmd = in_array($answer['action'] ?? null, ['AMBIL', 'SELESAI'], true);
+        $hasQuote = $quotedMessageId !== null && $quotedMessageId !== '';
         $noTarget = empty($answer['code'])
-            && ($quotedMessageId === null || $quotedMessageId === '')
+            && ! $hasQuote
             && ($pollMessageId === null || $pollMessageId === '');
 
-        if ($isTicketCmd && $noTarget) {
-            $openTickets = OutageIncident::withoutGlobalScopes()
-                ->where('tenant_id', $tenantId)
-                ->whereIn('ticket_status', [OutageIncident::TICKET_OPEN, OutageIncident::TICKET_IN_PROGRESS])
-                ->get();
-            if ($openTickets->count() > 1) {
-                $this->askForTicketCode($group);
+        // Identitas pengirim di-resolve lebih awal — dipakai jalur v0.10.9
+        // "unmatched quote" DAN logEvent perintah di bawah.
+        $identity = $this->resolveResponderIdentity($tenantId, $responder);
 
-                return;
-            }
-            $incident = $openTickets->first(); // 1 → pakai; 0 → null
+        if ($isTicketCmd && $noTarget) {
+            // K5 — perintah tiket tanpa kode/reply/poll.
+            $incident = $this->resolveTicketByOpenCount($group, $tenantId);
             if ($incident === null) {
-                return;
+                return; // sudah dibalas: minta kode (>1) atau "tidak ada tiket" (0)
             }
         } else {
             $incident = $this->findIncidentForAnswer($tenantId, $pollMessageId, $quotedMessageId, $answer['code'] ?? null);
-            if ($incident === null) {
-                return;
+
+            // v0.10.9 — reply quoted yang TIDAK cocok ke insiden mana pun tidak
+            // boleh berakhir diam. Perlakukan seperti perintah tanpa target (K5)
+            // untuk perintah tiket; untuk jawaban valid non-tiket, balas singkat.
+            if ($incident === null && $hasQuote) {
+                if ($isTicketCmd) {
+                    $incident = $this->resolveTicketByOpenCount($group, $tenantId);
+                    if ($incident === null) {
+                        Log::info('outage: reply quoted tak cocok & bukan tepat 1 tiket terbuka — sudah dibalas (minta kode / tidak ada tiket).', ['tenant_id' => $tenantId, 'quoted' => $quotedMessageId, 'action' => $answer['action'] ?? null]);
+
+                        return;
+                    }
+                    $this->logEvent($incident, $identity['is_admin'] ? 'admin' : 'technician', 'group_answer_unmatched_quote', "Reply quoted tak cocok insiden mana pun — diarahkan ke satu-satunya tiket terbuka {$incident->code}.", $identity);
+                } else {
+                    $this->replyGroupPlain($group, 'Balasan Anda tidak terhubung ke insiden yang masih aktif.');
+                    Log::info('outage: reply quoted non-tiket tak cocok insiden mana pun — dibalas singkat.', ['tenant_id' => $tenantId, 'quoted' => $quotedMessageId, 'action' => $answer['action'] ?? null]);
+
+                    return;
+                }
+            } elseif ($incident === null) {
+                return; // tanpa quote & tak ketemu → diam (kode salah / obrolan biasa)
             }
         }
-
-        $identity = $this->resolveResponderIdentity($tenantId, $responder);
 
         // Insiden benar-benar ditutup (pulih/resolved) → catat tapi abaikan.
         // CATATAN: NoAnswer SENGAJA tidak memblokir di sini — selama insiden
@@ -854,13 +869,53 @@ class OutageGroupConversationService
     /** v0.10.7 (K5) — minta kode tiket (plain, tanpa insiden spesifik). */
     private function askForTicketCode(WhatsappNotificationGroup $group): void
     {
+        $this->replyGroupPlain($group, 'Ada lebih dari satu tiket terbuka. Sebutkan kode tiket (G####) atau reply pesan tiketnya.');
+    }
+
+    /**
+     * v0.10.9 — kirim teks singkat ke grup TANPA insiden spesifik (reuse jalur
+     * buildAndQueueForGroup yang sama dengan askForTicketCode). Dipakai untuk
+     * balasan K5 ("tidak ada tiket") dan jalur "unmatched quote" non-tiket,
+     * supaya balasan grup tidak pernah berakhir diam.
+     */
+    private function replyGroupPlain(WhatsappNotificationGroup $group, string $text): void
+    {
         $this->gateway->buildAndQueueForGroup(
             WhatsappEventType::OutageGroupAlert,
             $group->tenant_id,
             $group->jid,
-            ['outage_message' => 'Ada lebih dari satu tiket terbuka. Sebutkan kode tiket (G####) atau reply pesan tiketnya.'],
+            ['outage_message' => $text],
             $group->session_key,
         );
+    }
+
+    /**
+     * v0.10.7 (K5) / v0.10.9 — resolusi perintah tiket tanpa target spesifik.
+     * > 1 tiket terbuka → minta kode (balas) → null; 0 → balas "tidak ada tiket"
+     * → null; tepat 1 → kembalikan insidennya. Null = pemanggil WAJIB return
+     * (sudah dibalas; tidak boleh diam).
+     */
+    private function resolveTicketByOpenCount(WhatsappNotificationGroup $group, int $tenantId): ?OutageIncident
+    {
+        $openTickets = OutageIncident::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->whereIn('ticket_status', [OutageIncident::TICKET_OPEN, OutageIncident::TICKET_IN_PROGRESS])
+            ->get();
+
+        if ($openTickets->count() > 1) {
+            $this->askForTicketCode($group);
+
+            return null;
+        }
+
+        $incident = $openTickets->first();
+        if ($incident === null) {
+            $this->replyGroupPlain($group, 'Tidak ada tiket terbuka yang cocok.');
+
+            return null;
+        }
+
+        return $incident;
     }
 
     private function withinBudget(OutageIncident $incident, WhatsappNotificationGroup $group): bool

@@ -2,6 +2,7 @@
 
 use App\Console\Commands\DispatchWorkOrders;
 use App\Console\Commands\GenerateDueInvoices;
+use App\Console\Commands\GenieAcsPruneTasks;
 use App\Console\Commands\MarkOverdueInvoices;
 use App\Console\Commands\OutageCustomerConversation;
 use App\Console\Commands\OutageEvaluate;
@@ -190,3 +191,9 @@ Schedule::command(OutageGroupConversation::class)->everyMinute()->withoutOverlap
 // runInBackground supaya loop schedule:run tak terblokir panggilan HTTP gateway.
 Schedule::command(OutageCustomerConversation::class)->everyMinute()->withoutOverlapping()->runInBackground();
 Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();
+// v0.29.1 — retensi task GenieACS: hapus task > 7 hari + fault task_* pasangan
+// lewat NBI (02:30 WIB, jam sepi). withoutOverlapping + onOneServer supaya
+// tidak dobel. Setelah backlog bersih, run harian biasanya ~instan (net-nol
+// probe sudah mencegah penumpukan baru).
+Schedule::command(GenieAcsPruneTasks::class, ['--older-than-days=7', '--execute'])
+    ->dailyAt('02:30')->withoutOverlapping()->onOneServer();

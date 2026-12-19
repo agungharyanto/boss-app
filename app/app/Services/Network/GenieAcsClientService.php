@@ -4,6 +4,7 @@ namespace App\Services\Network;
 
 use App\Enums\Tr069Root;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
@@ -155,7 +156,14 @@ class GenieAcsClientService
      * modem yang memang mati. $perTimeout = batas HTTP klien (NBI sendiri
      * sudah balas dalam ±2s), BUKAN Sleep 90s ala CpeDeviceStatusSyncService.
      *
-     * @param  array<int, array{device_id: string, root: string}>  $items
+     * v0.29.1 — tiap item boleh membawa `last_inform` (?Carbon). Device yang
+     * offline lebih lama dari ambang (GenieAcsProbeGate) TIDAK di-POST dan
+     * dikembalikan `up=false` (= persis seperti CR gagal → klasifikasi outage
+     * tidak berubah). Device yang baru saja diprobe (dedupe window, dibagi
+     * dengan sync-device-status) memakai HASIL probe terakhir tanpa POST
+     * baru. Hanya device sisa yang benar-benar di-POST.
+     *
+     * @param  array<int, array{device_id: string, root: string, last_inform?: ?Carbon}>  $items
      * @return array<string, array{up: bool, http_status: ?int}> keyed by device_id
      */
     public function connectionRequestProbe(array $items, int $perTimeout = 5): array
@@ -164,9 +172,35 @@ class GenieAcsClientService
             return [];
         }
 
-        $responses = Http::pool(function ($pool) use ($items, $perTimeout) {
+        $gate = app(GenieAcsProbeGate::class);
+
+        $out = [];
+        $toProbe = [];
+        foreach ($items as $it) {
+            $id = $it['device_id'];
+            $cached = $gate->recentCr($id);
+            if ($cached !== null) {
+                $out[$id] = $cached;
+
+                continue;
+            }
+            if (array_key_exists('last_inform', $it) && $gate->isOffline($it['last_inform'] ?? null)) {
+                // Lewati modem offline lama — tidak di-cache supaya pemulihan
+                // terdeteksi siklus berikutnya begitu ia Inform lagi.
+                $out[$id] = ['up' => false, 'http_status' => null];
+
+                continue;
+            }
+            $toProbe[] = $it;
+        }
+
+        if ($toProbe === []) {
+            return $out;
+        }
+
+        $responses = Http::pool(function ($pool) use ($toProbe, $perTimeout) {
             $requests = [];
-            foreach ($items as $it) {
+            foreach ($toProbe as $it) {
                 $path = '/devices/'.rawurlencode($it['device_id']).'/tasks?connection_request';
                 $requests[] = $pool->as($it['device_id'])
                     ->baseUrl($this->baseUrl)
@@ -180,19 +214,20 @@ class GenieAcsClientService
             return $requests;
         });
 
-        $out = [];
         $staleTasks = [];
-        foreach ($items as $it) {
+        foreach ($toProbe as $it) {
             $id = $it['device_id'];
             $r = $responses[$id] ?? null;
             if (! $r instanceof Response) {
                 // ConnectionException/timeout tertangkap pool → bukan Response.
                 $out[$id] = ['up' => false, 'http_status' => null];
+                $gate->rememberCr($id, $out[$id]);
 
                 continue;
             }
             $status = $r->status();
             $out[$id] = ['up' => $status === 200, 'http_status' => $status];
+            $gate->rememberCr($id, $out[$id]);
             if ($status !== 200) {
                 $taskId = $r->json('_id');
                 if (is_string($taskId) && $taskId !== '') {
@@ -219,6 +254,89 @@ class GenieAcsClientService
             Http::baseUrl($this->baseUrl)->timeout(5)->delete('/tasks/'.rawurlencode($taskId));
         } catch (Throwable $e) {
             // Best-effort; task akan kedaluwarsa sendiri saat Inform berikutnya.
+        }
+    }
+
+    /**
+     * v0.29.1 (genieacs:prune-tasks) — daftar task via NBI GET /tasks dengan
+     * query Mongo (mis. {"timestamp":{"$lt":"<ISO>"}}), ber-paging. Field
+     * waktu task di versi GenieACS ini = `timestamp` (dikonfirmasi audit).
+     *
+     * @param  array<string, mixed>  $query
+     * @param  array<int, string>  $projection
+     * @return array<int, array<string, mixed>>
+     */
+    public function getTasks(array $query, array $projection = [], int $limit = 200, int $skip = 0): array
+    {
+        $params = ['query' => json_encode($query), 'limit' => $limit, 'skip' => $skip];
+        if ($projection !== []) {
+            $params['projection'] = implode(',', $projection);
+        }
+
+        $resp = Http::baseUrl($this->baseUrl)->timeout(30)->get('/tasks/', $params)->throw();
+        $json = $resp->json();
+
+        return is_array($json) ? $json : [];
+    }
+
+    /**
+     * Jumlah task yang cocok query — dari header `total` respons NBI (tanpa
+     * menarik dokumen). Field waktu = `timestamp` (ISO string di query, mis.
+     * {"timestamp":{"$lt":"2026-12-12T00:00:00.000Z"}} — dikonfirmasi bekerja
+     * di versi GenieACS ini; format {"$date":...} TIDAK bekerja).
+     *
+     * @param  array<string, mixed>  $query
+     */
+    public function countTasks(array $query): int
+    {
+        $resp = Http::baseUrl($this->baseUrl)->timeout(30)->get('/tasks/', ['query' => json_encode($query), 'limit' => 1])->throw();
+
+        return (int) $resp->header('total');
+    }
+
+    /**
+     * @param  array<string, mixed>  $query
+     */
+    public function countFaults(array $query): int
+    {
+        $resp = Http::baseUrl($this->baseUrl)->timeout(30)->get('/faults/', ['query' => json_encode($query), 'limit' => 1])->throw();
+
+        return (int) $resp->header('total');
+    }
+
+    /**
+     * Daftar fault via NBI GET /faults dengan query Mongo. _id fault =
+     * "<deviceId>:<channel>" (channel task = "task_<taskId>").
+     *
+     * @param  array<string, mixed>  $query
+     * @param  array<int, string>  $projection
+     * @return array<int, array<string, mixed>>
+     */
+    public function getFaults(array $query, array $projection = [], int $limit = 1000, int $skip = 0): array
+    {
+        $params = ['query' => json_encode($query), 'limit' => $limit, 'skip' => $skip];
+        if ($projection !== []) {
+            $params['projection'] = implode(',', $projection);
+        }
+
+        $resp = Http::baseUrl($this->baseUrl)->timeout(30)->get('/faults/', $params)->throw();
+        $json = $resp->json();
+
+        return is_array($json) ? $json : [];
+    }
+
+    /**
+     * Hapus fault NBI by _id ("<deviceId>:<channel>"). true bila 2xx.
+     * Idempoten — 404 (sudah tak ada) dianggap bukan kegagalan.
+     */
+    public function deleteFault(string $faultId): bool
+    {
+        try {
+            $resp = Http::baseUrl($this->baseUrl)->timeout(5)->delete('/faults/'.rawurlencode($faultId));
+
+            return $resp->successful() || $resp->status() === 404;
+        } catch (Throwable $e) {
+            return false;
         }
     }
 }

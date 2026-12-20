@@ -3,6 +3,53 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.29.2 — Perbaikan Preset `default` GenieACS (konvergen) + Retensi Fault Non-task — In Progress (Fase 1)
+
+Sub-versi kedua cluster v0.29.0. **BELUM merged/tagged** — cabang topik
+`v0.29.2-genieacs-preset-default` (worktree), Fase 1 (implementasi + uji 3 modem
+uji) menunggu lampu hijau Agung sebelum rollout fleet. Keputusan Agung: Paket
+A + B + D.
+
+- **Pecah bundel satu-channel `default` menjadi 4 channel/preset terpisah
+  (Keputusan D)** — nama konsisten berawalan `boss-`:
+  - **`boss-discovery`** (`docker/genieacs/presets/boss-discovery.js`) — penemuan
+    struktur + leaf lambat: SSID/Enable/KeyPassphrase/PreSharedKey, UpTime,
+    X_CU_SerialNumber + LANHostConfigManagement.MAC (fallback MAC), MAC via
+    `WANPPPConnection.*.MACAddress`, dan penemuan SET container
+    WLANConfiguration / WANPPPConnection / WANIPConnection.
+  - **`boss-hosts`** (`boss-hosts.js`) — Connected Clients (`Hosts.Host.*`
+    HostName/IPAddress/MACAddress/Active) + AssociatedDevice (dipertahankan).
+  - **`boss-optical`** (`boss-optical.js`) — RX/TX optik (isi identik
+    `default-optical.js`).
+  - **`boss-pppoe`** (`boss-pppoe.js`) — leaf PPPoE pelanggan (isi identik
+    `default-pppoe.js`).
+  Fault discovery WAN/WLAN tidak lagi menghentikan baca RX optik / PPPoE.
+- **Perbaikan konvergensi (akar non-konvergensi):**
+  - **A** — `{path}` objek wildcard WAN/WLAN diturunkan dari `minutes` (60 dtk,
+    == interval Inform device → re-walk pohon TIAP Inform → ratusan–1.019
+    GetParameterNames/sesi) → **`daily`** (discovery) / **`hourly`** (hosts,
+    Keputusan D). `{value}` tetap `hourly`/`daily` seperti semula.
+  - **B** — indeks hardcode spekulatif DIHAPUS (`WLANConfiguration.{1,4,5}.
+    AssociatedDevice`, `WANConnectionDevice.{1,2}.WANPPPConnection.{1,2}.
+    MACAddress` — pemicu ±48% balas 9005) → wildcard di bawah instance yang
+    benar-benar ditemukan. Semua path yang DIKONSUMSI BOSS diverifikasi tetap
+    terbaca (resolver `CpeParameterResolverService`/`CpeConnectedHostsService`
+    menelusuri seluruh instance via `sortedInstanceKeys`, jadi wildcard = sumber
+    yang sama, nol 9005).
+- **`apply.sh` ditulis ulang** — perbaiki env mongo yang rusak
+  (`MONGO_DB_*` → `MONGO_INITDB_ROOT_*`, konek `/admin` lalu `getSiblingDB`),
+  pasang 4 preset+provision `boss-*` idempoten (precondition dari
+  `BOSS_PRESET_PRECONDITION`), dan opsi `$set` precondition preset `default`
+  (`DEFAULT_PRESET_PRECONDITION`). Preset/provision `boss-auto-wan`/`default-wan`
+  TIDAK disentuh.
+- **Retensi fault channel NON-task** (`genieacs:prune-tasks`, Keputusan 3) — opsi
+  `--fault-older-than-days` (default config `services.genieacs.fault_retention_days`
+  = 14), saklar `services.genieacs.fault_retention_enabled` **default OFF** (hanya
+  dinyalakan Fase 2). Dry-run default; task_* tetap jalur pasangan/yatim lama.
+  Fault yang masih berulang (timestamp segar) otomatis dikecualikan oleh ambang
+  umur. Test terfokus 4 kasus baru (filter channel, ambang umur, dry-run, saklar
+  OFF nol hapus) hijau.
+
 ## v0.29.1 — Tambal Probe GenieACS (skip offline + dedupe) + Net-nol refreshObject + Retensi Task
 
 Sub-versi pertama cluster v0.29.0 "Perawatan GenieACS", menindaklanjuti audit

@@ -328,6 +328,16 @@ return [
         // (klasifikasi tidak berubah), tanpa GET /tasks tambahan.
         'probe_skip_offline_days' => (int) env('GENIEACS_PROBE_SKIP_OFFLINE_DAYS', 7),
         'probe_dedupe_ttl' => (int) env('GENIEACS_PROBE_DEDUPE_TTL', 90),
+        // v0.29.2 — retensi fault channel NON-task (default/boss-* dll) lewat
+        // NBI DELETE /faults, di jadwal prune 02:30 yang sama. `fault_retention_
+        // enabled` SAKLAR: default FALSE (OFF) — pass fault non-task TIDAK
+        // menghapus apa pun sampai dinyalakan eksplisit (Fase 2). Fault `task_*`
+        // TIDAK terpengaruh saklar ini (tetap jalur lama di prune-tasks).
+        // `fault_retention_days`: hanya hapus fault yang `timestamp`-nya lebih
+        // tua dari N hari — fault yang masih berulang punya timestamp segar
+        // (GenieACS memperbaruinya tiap re-fault) jadi otomatis dikecualikan.
+        'fault_retention_enabled' => (bool) env('GENIEACS_FAULT_RETENTION_ENABLED', false),
+        'fault_retention_days' => (int) env('GENIEACS_FAULT_RETENTION_DAYS', 14),
     ],
 
     // Ambang batas status online/offline CPE (CpeDeviceStatusSyncService).

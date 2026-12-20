@@ -10896,7 +10896,7 @@ self-check hanya MENULIS pada mode `otomatis`).
   lewat boss-radius) → **v0.10.4 WAJIB tidak memicu tiket/WA untuk mereka** dan memberi label "PPPoE tidak
   terpantau (VLAN 9 hidup)".
 - `evaluate` ±16–23 s (target 20 s) karena CR self-check — dapat dioptimasi.
-- Pembersihan >60.000 task GenieACS lama + ~3979 faults sebelum go-live (TERPISAH dari Outage Engine).
+- ~~Pembersihan >60.000 task GenieACS lama + ~3979 faults sebelum go-live~~ — **SELESAI di v0.29.1** (task 175.807→±55, fault `task_*` 8.962→0, net-nol probe + retensi harian). Sisa: perbaikan preset `default` + retensi fault non-task = v0.29.2.
 - 113 pelanggan tanpa CRU → perlu binding CPE agar VLAN 9 bisa dipastikan via probe/CR.
 
 ## Outage Engine — WA Grup Teknisi 2-Arah + Lokasi Insiden + Allowlist Grup (v0.10.3)
@@ -11179,8 +11179,9 @@ ON. Sesi WA "direct" `logged_out` (butuh pairing ulang manual setelah tinjauan W
 - **113 pelanggan tanpa CRU**; **pemetaan port ODP ~0** (lokasi insiden scope ODP bergantung ini);
   **GPS pelanggan 0**; **pelanggan tanpa kode kelurahan pemasangan** (~187 dari 556); `region_name`
   `c300.kaliwungu` perlu nama wilayah ramah.
-- **>60.000 task GenieACS lama + faults** perlu retensi/pembersihan (TERPISAH dari Outage); **retensi
-  `radacct`** belum ada.
+- ~~**>60.000 task GenieACS lama + faults** perlu retensi/pembersihan~~ — **SELESAI di v0.29.1**
+  (task 175.807→±55 stabil, fault `task_*` 8.962→0, net-nol probe + `genieacs:prune-tasks` harian
+  02:30; perbaikan preset `default`/fault non-task = v0.29.2). **Retensi `radacct`** belum ada.
 - **Simpan webhook WA mentah sebelum diproses** (pesan masuk hilang saat deploy/error — fire-and-forget);
   **link `WorkOrderDispatchService` (temporarySignedRoute) bergantung host request** (pakai pola `OutageLink`);
   **pesan grup teknisi belum lewat template WA**; **paralelisasi CR self-check**.
@@ -11229,3 +11230,59 @@ set baseline `now()` saat OFF→ON.
   hanya penamaan — JID yang menentukan tujuan).
 - **Keputusan strategi nomor WA (A/B/C) SEBELUM notifikasi pelanggan dinyalakan:** (A) nomor CS di gateway
   tak resmi (risiko tinjauan/banned), (B) nomor khusus BOSS, (C) WhatsApp Business API resmi.
+
+## GenieACS Perawatan — Tambal Probe + Pembersihan & Retensi Task (v0.29.1)
+
+Sub-versi pertama cluster v0.29.0 "Perawatan GenieACS". Menghentikan churn task/fault GenieACS dari probe
+ke modem offline + membersihkan backlog ±173k task basi + retensi harian. Merged `develop`→`main`, tag
+`v0.29.1` (2026-12-20). Detail CHANGELOG v0.29.1.
+
+**`App\Services\Network\GenieAcsProbeGate`** = gerbang probe terpusat. Dua config (di `config/services.php`
+blok `genieacs`, override **HANYA di `app/.env`**, BUKAN root `.env`):
+- `probe_skip_offline_days` (env `GENIEACS_PROBE_SKIP_OFFLINE_DAYS`, default 7, **0 = kill-switch** = jangan
+  pernah skip). `isOffline(?CarbonInterface $lastInform)` → `true` bila null atau lebih tua dari ambang.
+  **Param bertipe `\Carbon\CarbonInterface`** (bukan `Illuminate\Support\Carbon`) — `CpeDeviceStatusSyncService`
+  meng-import base `Carbon\Carbon`, jadi tipe union interface wajib agar tak `TypeError`.
+- `probe_dedupe_ttl` (env `GENIEACS_PROBE_DEDUPE_TTL`, default **90 detik**). Kunci Redis
+  `genieacs:probe:cr:{deviceId}` (CR dedupe, dibagi `sendProbe` ↔ `connectionRequestProbe`) &
+  `genieacs:probe:refresh:{deviceId}` (throttle refreshObject riwayat sinyal). TTL pendek → kunci biasanya
+  sudah kedaluwarsa saat dilihat (bukan tanda bug).
+
+Tiga jalur probe memakai gerbang (skip offline + dedupe): `CpeDeviceStatusSyncService::sendProbe`
+(`cpe:sync-device-status`), `GenieAcsClientService::connectionRequestProbe` (jalur outage `evaluate`+
+`vlan9-sweep`, via `LinkStatusEvaluator`), `CpeSignalHistoryService` (refreshObject riwayat sinyal).
+**Klasifikasi outage TIDAK berubah** (device dilewati menghasilkan `up=false` persis seperti CR gagal —
+`LinkStatusEvaluator` meng-key klasifikasi hanya dari `up`; dibuktikan test paritas). **Aksi manual Detail
+CPE (`CpeActionService::syncNow`) TIDAK digerbang** — user ingin task jalan; sengaja non-net-nol.
+
+**Net-nol** (pola v0.10.2): enqueue task + connection_request, lalu `deleteTask` bila `http_status !== 200`
+(device tak Inform) → task tidak menumpuk untuk modem offline. Berlaku di `connectionRequestProbe` (sejak
+v0.10.1) DAN refreshObject `CpeSignalHistoryService` (baru v0.29.1, baris `http_status !== 200 && task_id`
+→ `deleteTask`). `syncNow` (manual) sengaja TIDAK net-nol.
+
+**`genieacs:prune-tasks {--older-than-days=7} {--dry-run} {--execute}`** (`App\Console\Commands\GenieAcsPruneTasks`):
+- **Default dry-run** (`$execute = option('execute') && !option('dry-run')`) — tampilkan ringkasan tanpa
+  menghapus. Dry-run juga melabeli task non-probe (setParameterValues dll) dengan nama pelanggan.
+- Execute: **lewat NBI SAJA** (GET /tasks + `deleteTask` per task; JANGAN `deleteMany` Mongo langsung) —
+  hapus task < cutoff, lalu hapus fault channel `task_*` yang pasangan taskId-nya tak ada lagi (yatim).
+  **Fault channel non-task (`default`/`boss-auto-wan`) TIDAK disentuh.** Throttle `Sleep::for()` pad ≥4
+  detik per batch 200 (±50/detik). Idempoten.
+- Dijadwalkan harian **02:30 WIB** (`routes/console.php`, `withoutOverlapping()->onOneServer()`).
+- **Lag retensi harian**: task bisa transien berumur 7–8 hari (dibuat tepat setelah cutoff satu prune,
+  tersapu prune hari berikutnya). Umur maksimum ±7,5 hari = normal, bukan kebocoran.
+
+**Gotcha — restart `boss-scheduler` saat command `withoutOverlapping` sedang berjalan meninggalkan mutex
+basi** → command itu tidak jalan lagi sampai mutex dibersihkan. Di versi Laravel ini perintahnya
+**`php artisan schedule:clear-cache`** (BUKAN `schedule:clear-mutex` — tidak ada, akan "Command ... is not
+defined"). **Restart scheduler HANYA saat sepi** (tidak ada command terjadwal berjalan), lalu cek mutex
+(`schedule:list` / kunci Redis `*framework*schedule*`/`*overlap*`) dan jalankan `schedule:clear-cache`
+hanya bila ada mutex basi.
+
+**Gotcha — container test throwaway gagal untuk tes yang butuh koneksi `radius` / `vpn_pki`** (±14 test,
+mis. `CpeDeviceShowPageTest`/`CpeSignalHistoryGraphLivewireTest` butuh DB `radius`, `VpnMultiNodePoolTest`/
+`NasRadiusDiagnosticServiceTest` butuh `vpn_pki`/jaringan) — kegagalan **environmental**, bukan regresi
+(terbukti identik di baseline `develop`). Regresi resmi dijalankan di lingkungan test standar (`docker
+compose run` yang mewarisi `env_file` + named volume), bukan `docker run` lepas.
+
+**Quirk NBI**: `countTasks([])` / query `[]` kosong → NBI balas kosong (cURL 52). Untuk hitung total pakai
+request tanpa param `query` (header `total`) atau query objek `{...}`, jangan array `[]`.

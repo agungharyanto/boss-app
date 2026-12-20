@@ -78,6 +78,10 @@ class CpeSignalHistoryServiceTest extends TestCase
                     foreach ($devices as $deviceId => $d) {
                         $all[] = [
                             '_id' => $deviceId,
+                            // v0.29.1 — device Online nyata selalu punya
+                            // _lastInform; set segar supaya tidak di-skip
+                            // sebagai offline oleh GenieAcsProbeGate.
+                            '_lastInform' => now()->toIso8601String(),
                             '_deviceId' => ['_OUI' => $d['oui'], '_ProductClass' => $d['product_class']],
                         ];
                     }
@@ -224,7 +228,7 @@ class CpeSignalHistoryServiceTest extends TestCase
 
                 if ($id === null) {
                     $all = array_map(
-                        fn ($deviceId, $d) => ['_id' => $deviceId, '_deviceId' => ['_OUI' => $d['oui'], '_ProductClass' => $d['product_class']]],
+                        fn ($deviceId, $d) => ['_id' => $deviceId, '_lastInform' => now()->toIso8601String(), '_deviceId' => ['_OUI' => $d['oui'], '_ProductClass' => $d['product_class']]],
                         array_keys($devices),
                         $devices,
                     );

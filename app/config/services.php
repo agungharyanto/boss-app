@@ -312,6 +312,22 @@ return [
         // (poll 5s-5m), jadi satu query bulk ke genieacs-nbi di-share
         // antar request selama window pendek ini. 0 = matikan cache.
         'unbound_cache_ttl' => (int) env('GENIEACS_UNBOUND_CACHE_TTL', 15),
+        // v0.29.1 — tambal sumber churn probe GenieACS (audit 2026-12-19).
+        // `probe_skip_offline_days`: JANGAN kirim probe (connection_request
+        // getParameterValues / refreshObject riwayat sinyal) ke modem yang
+        // `_lastInform`-nya lebih tua dari N hari — modem yang hidup lagi akan
+        // Inform sendiri, _lastInform terbarui, lalu otomatis diprobe lagi.
+        // 0 = matikan skip (kill-switch). Device yang dilewati diperlakukan
+        // PERSIS seperti probe gagal/tidak terjangkau — klasifikasi outage
+        // tidak berubah (lihat LinkStatusEvaluator + test). Aksi manual di
+        // Detail CPE (CpeActionService) TIDAK dibatasi ambang ini.
+        // `probe_dedupe_ttl`: TTL (detik) kunci Redis per-device per-jenis
+        // probe supaya cpe:sync-device-status dan probe outage (evaluate +
+        // vlan9-sweep, keduanya */1) tidak mengirim probe ganda ke device
+        // yang sama di menit yang sama. Hasil probe terakhir dipakai ulang
+        // (klasifikasi tidak berubah), tanpa GET /tasks tambahan.
+        'probe_skip_offline_days' => (int) env('GENIEACS_PROBE_SKIP_OFFLINE_DAYS', 7),
+        'probe_dedupe_ttl' => (int) env('GENIEACS_PROBE_DEDUPE_TTL', 90),
     ],
 
     // Ambang batas status online/offline CPE (CpeDeviceStatusSyncService).

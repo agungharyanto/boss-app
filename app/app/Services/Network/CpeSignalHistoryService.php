@@ -6,6 +6,7 @@ use App\Enums\CpeDeviceStatus;
 use App\Models\CpeDevice;
 use App\Models\CpeParameterMap;
 use App\Models\CpeSignalHistory;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
@@ -82,6 +83,7 @@ class CpeSignalHistoryService
     public function __construct(
         private readonly GenieAcsClientService $genieAcsClient,
         private readonly CpeParameterResolverService $resolver,
+        private readonly GenieAcsProbeGate $gate,
     ) {}
 
     /**
@@ -115,6 +117,17 @@ class CpeSignalHistoryService
                 : null;
 
             if ($map === null) {
+                $result['skipped']++;
+
+                continue;
+            }
+
+            // v0.29.1 — jangan refreshObject ke modem yang sudah lama diam
+            // (walau status kolom masih Online — bisa basi), dan jangan ganda
+            // dalam window dedupe. Modem hidup lagi → _lastInform terbarui →
+            // status Online segar → otomatis masuk lagi siklus berikutnya.
+            $lastInform = isset($identity['_lastInform']) ? Carbon::parse($identity['_lastInform']) : null;
+            if ($this->gate->isOffline($lastInform) || $this->gate->refreshThrottled($device->genieacs_device_id)) {
                 $result['skipped']++;
 
                 continue;
@@ -184,7 +197,7 @@ class CpeSignalHistoryService
     private function fetchGenieAcsDeviceIdentities(): ?Collection
     {
         try {
-            return collect($this->genieAcsClient->queryDevices([], ['_id', '_deviceId']))->keyBy('_id');
+            return collect($this->genieAcsClient->queryDevices([], ['_id', '_deviceId', '_lastInform']))->keyBy('_id');
         } catch (Throwable $e) {
             Log::warning("CpeSignalHistoryService: gagal query GenieACS untuk daftar OUI/ProductClass — {$e->getMessage()}");
 
@@ -217,11 +230,22 @@ class CpeSignalHistoryService
     private function sendTargetedRefresh(CpeDevice $device, string $objectName): bool
     {
         try {
-            $this->genieAcsClient->sendTask(
+            $res = $this->genieAcsClient->sendTask(
                 $device->genieacs_device_id,
                 ['name' => 'refreshObject', 'objectName' => $objectName],
                 connectionRequest: true,
             );
+
+            // Tandai dedupe (TTL pendek) supaya run manual tak bentrok jadwal.
+            $this->gate->rememberRefresh($device->genieacs_device_id);
+
+            // v0.29.1 — pola net-nol (sama seperti connectionRequestProbe):
+            // bila device TIDAK Inform (HTTP ≠ 200), task refreshObject
+            // mengantre dan TIDAK selesai → HAPUS supaya tak menumpuk (sumber
+            // akumulasi refreshObject yang ditemukan audit 2026-12-19).
+            if (($res['http_status'] ?? null) !== 200 && ! empty($res['task_id'])) {
+                $this->genieAcsClient->deleteTask((string) $res['task_id']);
+            }
 
             return true;
         } catch (Throwable $e) {

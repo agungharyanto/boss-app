@@ -18,7 +18,15 @@ A + B + D.
     `WANPPPConnection.*.MACAddress`, dan penemuan SET container
     WLANConfiguration / WANPPPConnection / WANIPConnection.
   - **`boss-hosts`** (`boss-hosts.js`) — Connected Clients (`Hosts.Host.*`
-    HostName/IPAddress/MACAddress/Active) + AssociatedDevice (dipertahankan).
+    HostName/IPAddress/MACAddress/Active). **Uji Fase 1 menemukan channel ini
+    TIDAK konvergen di device ber-host-banyak** (CMDCA473340F, 19 host) di bawah
+    cap 128 commit — rediscovery `Hosts.Host.*` terlalu berat, re-fault
+    too_many_commits/rpcs tiap retry (lintas semua varian yang diuji:
+    AssociatedDevice ada/value-only/dihapus, `{path}` 4-leaf/1-leaf). AssociatedDevice
+    untuk sementara DIHAPUS dari channel ini (terbukti BUKAN penyebab, dan tak
+    dibaca kode BOSS). **MENYIMPANG dari Keputusan D — bentuk final boss-hosts
+    menunggu keputusan Agung (lihat laporan Fase 1).** Isolasi tetap bekerja:
+    fault boss-hosts TIDAK menghentikan baca RX/PPPoE/SSID/MAC.
   - **`boss-optical`** (`boss-optical.js`) — RX/TX optik (isi identik
     `default-optical.js`).
   - **`boss-pppoe`** (`boss-pppoe.js`) — leaf PPPoE pelanggan (isi identik

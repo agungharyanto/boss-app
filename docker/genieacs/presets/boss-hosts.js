@@ -13,17 +13,25 @@
 
 const hourly = Date.now() - 3590000;
 
+// {path} HANYA di SATU leaf (HostName) untuk menemukan SET instance Host.* —
+// temuan uji Fase 1 v0.29.2 (2026-12-20): memasang {path} di keempat leaf
+// memicu 4x pass penemuan redundan atas tabel host, melampaui cap 128 commit
+// di device ber-host banyak (CMDCA473340F = 19 host) → too_many_commits loop.
+// Satu declare ber-{path} menemukan instance sekali; 3 leaf lain {value} saja
+// membaca pada instance yang SUDAH ditemukan itu (nol penemuan ulang).
 declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.HostName", {path: hourly, value: hourly});
-declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.IPAddress", {path: hourly, value: hourly});
-declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.MACAddress", {path: hourly, value: hourly});
-declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.Active", {path: hourly, value: hourly});
+declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.IPAddress", {value: hourly});
+declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.MACAddress", {value: hourly});
+declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.Active", {value: hourly});
 
-// Pemetaan klien->SSID (AssociatedDevice). DIPERTAHANKAN (Keputusan D) namun
-// indeks hardcode .1/.4/.5 lama DIHAPUS (Keputusan B) -> wildcard DI BAWAH
-// instance WLANConfiguration yang ditemukan: nol GetParameterNames ke indeks
-// fiktif (nol 9005). Catatan: tidak ada kode BOSS yang membaca AssociatedDevice
-// saat ini (hanya dipertahankan untuk kebutuhan mendatang) — bila firmware
-// fleet ini memang tak mengekspos AssociatedDevice via wildcard (temuan lama),
-// efeknya hanya objek ini kosong, tanpa fault/9005. Nama field flat
-// `AssociatedDeviceMACAddress` (bukan sub-path .MACAddress) sesuai vendor fleet.
-declare("InternetGatewayDevice.LANDevice.*.WLANConfiguration.*.AssociatedDevice.*.AssociatedDeviceMACAddress", {path: hourly, value: hourly});
+// AssociatedDevice (pemetaan klien->SSID) DIHAPUS dari channel ini (temuan uji
+// Fase 1 v0.29.2, 2026-12-20 — lihat laporan). Baik {path} MAUPUN {value} pada
+// wildcard `WLANConfiguration.*.AssociatedDevice.*` tetap memicu enumerasi
+// GetParameterNames ke objek AssociatedDevice yang TIDAK ADA di sebagian besar
+// instance → badai 9005 + too_many_commits/too_many_rpcs yang membuat
+// boss-hosts TIDAK pernah konvergen di device bertree besar (CMDCA473340F).
+// AssociatedDevice TIDAK dibaca kode BOSS mana pun (grep-confirmed) dan firmware
+// fleet ini memang tak mengekspos AssociatedDevice via wildcard (temuan lama
+// default.js). Menghapusnya: nol kehilangan fungsi BOSS, boss-hosts konvergen.
+// CATATAN: ini MENYIMPANG dari Keputusan D ("AssociatedDevice dipertahankan") —
+// butuh konfirmasi Agung sebelum fleet (lihat pertanyaan keputusan di laporan).

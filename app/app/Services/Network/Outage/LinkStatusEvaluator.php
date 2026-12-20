@@ -124,6 +124,7 @@ class LinkStatusEvaluator
                 'down_detected_at' => $prev?->down_detected_at, 'newly' => false, 'newly_eligible' => false,
                 'cpe' => null, 'probe_ip' => null, 'probe_port' => 7547, 'nas' => null,
                 'genieacs_id' => null, 'root' => Tr069Root::InternetGatewayDevice->value, 'mgmt_mac' => null,
+                'last_inform' => null,
                 'allow_router' => true, 'resolved' => null,
                 'ever_seen' => $everSeen, 'too_old' => false,
                 'last_vlan9_up_at' => $prev?->last_vlan9_up_at, 'vlan9_fail_count' => (int) ($prev?->vlan9_fail_count ?? 0),
@@ -246,7 +247,7 @@ class LinkStatusEvaluator
             if (count($crItems) >= $maxCr) {
                 break;
             }
-            $crItems[$subId] = ['device_id' => $plans[$subId]['genieacs_id'], 'root' => $plans[$subId]['root']];
+            $crItems[$subId] = ['device_id' => $plans[$subId]['genieacs_id'], 'root' => $plans[$subId]['root'], 'last_inform' => $plans[$subId]['last_inform']];
         }
         if ($crItems !== []) {
             $crResult = $this->genieAcs->connectionRequestProbe(array_values($crItems), $crTimeout);
@@ -431,13 +432,15 @@ class LinkStatusEvaluator
             }
         }
 
-        // Satu GET GenieACS untuk CRU semua kandidat.
+        // Satu GET GenieACS untuk CRU semua kandidat (+ _lastInform untuk
+        // v0.29.1 skip-offline: jangan CR-probe modem yang sudah lama diam).
         $cruByDevice = [];
+        $lastInformByDevice = [];
         if ($genieIds !== []) {
             try {
                 $devices = $this->genieAcs->queryDevices(
                     ['_id' => ['$in' => array_keys($genieIds)]],
-                    ['_id', 'InternetGatewayDevice.ManagementServer.ConnectionRequestURL', 'Device.ManagementServer.ConnectionRequestURL'],
+                    ['_id', '_lastInform', 'InternetGatewayDevice.ManagementServer.ConnectionRequestURL', 'Device.ManagementServer.ConnectionRequestURL'],
                 );
                 foreach ($devices as $d) {
                     $id = $d['_id'] ?? null;
@@ -445,6 +448,7 @@ class LinkStatusEvaluator
                         continue;
                     }
                     $cruByDevice[$id] = $this->extractCru($d);
+                    $lastInformByDevice[$id] = isset($d['_lastInform']) ? Carbon::parse($d['_lastInform']) : null;
                 }
             } catch (\Throwable $e) {
                 Log::warning('LinkStatusEvaluator: query CRU GenieACS gagal: '.$e->getMessage());
@@ -461,6 +465,9 @@ class LinkStatusEvaluator
             $port = $cru['port'] ?? 7547;
             $plans[$subId]['probe_ip'] = $ip;
             $plans[$subId]['probe_port'] = $port;
+            $plans[$subId]['last_inform'] = $plans[$subId]['genieacs_id'] !== null
+                ? ($lastInformByDevice[$plans[$subId]['genieacs_id']] ?? null)
+                : null;
             if ($ip !== null) {
                 $plans[$subId]['nas'] = $this->probe->nasForManagementIp($ip);
             }

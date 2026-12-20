@@ -100,6 +100,7 @@ class CpeDeviceStatusSyncService
 
     public function __construct(
         private readonly GenieAcsClientService $genieAcsClient,
+        private readonly GenieAcsProbeGate $gate,
     ) {}
 
     /**
@@ -172,7 +173,7 @@ class CpeDeviceStatusSyncService
         $probeSentAt = now();
 
         foreach ($stale as $entry) {
-            $this->sendProbe($entry['device']);
+            $this->sendProbe($entry['device'], $entry['lastInform']);
         }
 
         Sleep::for(self::PROBE_WAIT_SECONDS)->seconds();
@@ -255,8 +256,21 @@ class CpeDeviceStatusSyncService
      * `DeviceInfo.SerialNumber` is a required TR-069 field, present
      * regardless of vendor, making it a safe, harmless probe target.
      */
-    private function sendProbe(CpeDevice $device): void
+    private function sendProbe(CpeDevice $device, ?Carbon $lastInform): void
     {
+        // v0.29.1 — JANGAN probe modem offline lama / yang baru saja diprobe
+        // (dedupe bersama jalur outage). Tidak mengirim POST /tasks di sini
+        // membuat device diperlakukan PERSIS seperti probe gagal oleh loop
+        // recheck di atas (newLastInform null → status TIDAK diubah untuk
+        // device >hard-cutoff, atau Offline bila <hard-cutoff — sama seperti
+        // sebelum tambalan ini). Klasifikasi tidak berubah.
+        if ($this->gate->isOffline($lastInform)) {
+            return;
+        }
+        if ($this->gate->recentCr($device->genieacs_device_id) !== null) {
+            return;
+        }
+
         $root = $device->tr069_root ?? Tr069Root::InternetGatewayDevice;
 
         try {
@@ -270,6 +284,11 @@ class CpeDeviceStatusSyncService
                 ['name' => 'getParameterValues', 'parameterNames' => ["{$root->value}.DeviceInfo.SerialNumber"]],
                 connectionRequest: true,
             );
+            // Simpan hasil untuk dedupe bersama jalur outage (TTL pendek).
+            $this->gate->rememberCr($device->genieacs_device_id, [
+                'up' => ($res['http_status'] ?? null) === 200,
+                'http_status' => $res['http_status'] ?? null,
+            ]);
             if (($res['http_status'] ?? null) !== 200 && ! empty($res['task_id'])) {
                 $this->genieAcsClient->deleteTask((string) $res['task_id']);
             }

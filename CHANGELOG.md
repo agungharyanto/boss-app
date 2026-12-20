@@ -3,6 +3,47 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.29.1 — Tambal Probe GenieACS (skip offline + dedupe) + Net-nol refreshObject + Retensi Task
+
+Sub-versi pertama cluster v0.29.0 "Perawatan GenieACS", menindaklanjuti audit
+read-only 2026-12-19. Menghentikan churn task/fault GenieACS dari probe ke modem
+offline + membersihkan backlog ±173k task basi + retensi harian. Merged
+`develop`→`main`, tagged `v0.29.1` (2026-12-20).
+
+- **Skip offline lama** — config `genieacs.probe_skip_offline_days` (default 7,
+  env `GENIEACS_PROBE_SKIP_OFFLINE_DAYS` di app/.env SAJA, 0 = kill-switch) via
+  `App\Services\Network\GenieAcsProbeGate`. Tiga jalur probe tidak lagi mengirim
+  task ke modem yang `_lastInform`-nya > ambang: `sendProbe`
+  (`cpe:sync-device-status`), `connectionRequestProbe` (jalur outage
+  `evaluate`+`vlan9-sweep`), dan refreshObject riwayat sinyal
+  (`CpeSignalHistoryService`). Modem hidup lagi akan Inform sendiri → otomatis
+  diprobe lagi. **Klasifikasi outage TIDAK berubah** (device dilewati = `up=false`
+  = persis CR gagal — dibuktikan test paritas), dan aksi manual Detail CPE
+  (`CpeActionService::syncNow`) TIDAK dibatasi.
+- **Dedupe** kunci Redis per-device per-jenis (TTL `genieacs.probe_dedupe_ttl`,
+  default 90 detik) dibagi antara `cpe:sync-device-status` ↔ probe outage — tidak
+  dobel mem-probe device yang sama di menit yang sama, tanpa GET /tasks tambahan.
+- **Net-nol refreshObject** (`CpeSignalHistoryService`) — bila device TIDAK Inform
+  (HTTP connection-request ≠ 200), task refreshObject langsung dihapus (pola sama
+  `connectionRequestProbe`), menutup sumber akumulasi refreshObject yang ditemukan
+  audit. Jalur manual `CpeActionService::syncNow` sengaja TIDAK net-nol (user
+  ingin task tetap antre untuk device yang online).
+- **`genieacs:prune-tasks --older-than-days=7 {--dry-run|--execute}`** (default
+  dry-run) lewat NBI saja (GET/DELETE /tasks + hapus fault channel `task_*`
+  pasangan/yatim; fault channel non-task TIDAK disentuh), throttle ±50/detik,
+  idempoten. Dijadwalkan harian 02:30 WIB (`withoutOverlapping`, `onOneServer`).
+- **Pembersihan satu-kali** (saat rilis): tasks 175.807 → ±55–100 (getParameterValues
+  `DeviceInfo.SerialNumber` basi pada modem offline), fault channel `task_*`
+  8.962 → 0 (fault channel `default`/`boss-auto-wan` TIDAK disentuh). Churn NBI
+  POST /tasks turun dari ±1.250/jam (audit) ke ±200/jam dengan ±86% langsung
+  di-net-nol (DELETE) → pertumbuhan task bersih ≈ 0 (jumlah task stabil di
+  puluhan, bukan membengkak). Backup pra-pembersihan:
+  `/opt/boss-backups/genieacs-prune-20261219T230946/` (`tasks.bson` 32.903.665 B,
+  `faults.bson` 3.020.239 B).
+- Test terfokus hijau (20) + regresi; Pint hijau. Perbaikan preset `default` +
+  retensi fault non-task = `v0.29.2` (Backlog); regresi penuh + tutup cluster =
+  `v0.29.3` (Backlog).
+
 ## v0.10.9 — Patch Uji Live v0.10.7: message_id grup + balasan grup tak diam + baseline alert otomatis
 
 Patch cluster v0.10.0 dibuka kembali (preseden v0.22.6-.8), memperbaiki temuan

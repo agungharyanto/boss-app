@@ -3,10 +3,11 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
-## v0.29.2 — Perbaikan Preset `default` GenieACS (konvergen) + Retensi Fault Non-task — Fase 1/1b/2 SELESAI (menunggu uji Agung + TUTUP SUB-VERSI)
+## v0.29.2 — Perbaikan Preset `default` GenieACS (konvergen) + Retensi Fault Non-task — DITUTUP 2026-12-21
 
-Sub-versi kedua cluster v0.29.0. **BELUM merged/tagged** — cabang topik
-`v0.29.2-genieacs-preset-default` (worktree), Fase 1 (implementasi + uji 3 modem
+Sub-versi kedua cluster v0.29.0. **SELESAI — merged `develop`→`main`, tag anotasi
+`v0.29.2`, 2026-12-21 (Agung uji UI: OK).** Cabang topik
+`v0.29.2-genieacs-preset-default`, Fase 1 (implementasi + uji 3 modem
 uji); Fase 1b (uji MAX_COMMIT 256 + 2 ZTE) + Fase 2 (rollout fleet + retensi ON)
 dijalankan 2026-12-21 atas keputusan Agung. Keputusan Agung: Paket A + B + D.
 
@@ -137,6 +138,25 @@ dinaikkan 128→256 di `docker-compose.yml` (1 recreate cwmp), observasi 60 meni
   TUTUP SUB-VERSI**: `app/config/services.php` + `app/app/Console/Commands/GenieAcsPruneTasks.php`
   (di-`git checkout` dari cabang topik agar retensi jalan live), app/.env saklar
   ON. Preset boss-* hidup di mongo GenieACS (via NBI), bukan di file repo.
+
+### Penutupan v0.29.2 (verifikasi TUTUP SUB-VERSI, 2026-12-21)
+
+- **Fault per channel akhir** (NBI): `boss-hosts` **71** (terisolasi, diterima),
+  `boss-optical` **1**, `boss-pppoe` **1** — keduanya device SAMA `ZICG297BC00E`
+  (M63X XPON, fault `session_terminated` transien ~2 jam, ≤10 & turun dari watch
+  item Fase 2 2–3). `default`=0, `boss-auto-wan`=0, `task_*`=0 (prune efektif),
+  `boss-discovery`=0.
+- **Preset live = state diharapkan**: 4 boss-* precondition `true`, `default`
+  never-match (`__BOSS_DEFAULT_DISABLED__`), `boss-auto-wan` ter-scope
+  `CMDCA21C01E7` utuh. `MAX_COMMIT_ITERATIONS`=128.
+- **Prune 02:30 WIB** jalan: 9 task dihapus / 0 fault. Retensi fault non-task
+  `config()`=true, 14 hari (prune berikutnya bertindak saat fault non-task menua
+  >14 hari; 0 kandidat sekarang).
+- **Outage** online 306 vs baseline 309 (−1% ≪5%); `outage:vlan9-sweep` &
+  `cpe:sync-device-status` DONE tanpa error; laravel.log 0 error produksi baru.
+- Live drift `/opt/boss-app` (services.php + GenieAcsPruneTasks.php) direkonsiliasi
+  lewat merge topik→develop; backup `/opt/boss-backups/genieacs-v0.29.2-*`
+  dipertahankan.
 
 ## v0.29.1 — Tambal Probe GenieACS (skip offline + dedupe) + Net-nol refreshObject + Retensi Task
 

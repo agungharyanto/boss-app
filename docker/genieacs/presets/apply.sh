@@ -1,74 +1,92 @@
 #!/bin/sh
-# Applies (idempotently, upsert) the "default" preset + its THREE provisions
-# to the running GenieACS mongo database. Manual, not run automatically by
-# any entrypoint — same posture as this project's earlier cwmp.auth setup
-# (genieacs-nbi 1.2.16 has no REST endpoint for presets/provisions, so
-# mongosh is the only way). Kept here in git for reproducibility (BOSS-001),
-# not because it runs itself.
+# v0.29.2 — Pasang (idempotent, upsert) preset + provision "boss-*" GenieACS ke
+# mongo yang sedang berjalan, dan (opsional) ubah precondition preset "default"
+# lama. Manual, tidak dijalankan entrypoint mana pun (BOSS-001: disimpan di git
+# untuk reproducibility, bukan karena jalan sendiri).
 #
-# IMPORTANT after running this: genieacs-cwmp must be RESTARTED (not just
-# left running) for a brand-new preset/provision document to actually take
-# effect — confirmed empirically: two real devices informed after this
-# script ran but BEFORE a restart, and neither picked up the new preset at
-# all (their trees stayed exactly as thin as before). After
-# `docker compose restart genieacs-cwmp`, the very next real device inform
-# for every vendor family tested (F86CE1, A4F33B) picked up the full preset
-# with zero faults.
+# PERBAIKAN env (v0.29.2): versi lama memakai ${MONGO_DB_USER}/${MONGO_DB_PASSWORD}/
+# ${MONGO_DB_NAME} yang TIDAK ADA di container mongo (var sebenarnya
+# MONGO_INITDB_ROOT_USERNAME/MONGO_INITDB_ROOT_PASSWORD) -> URI userinfo kosong
+# -> gagal konek ("URI contained empty userinfo"). Kini konek ke /admin lalu
+# db.getSiblingDB('genieacs'), sama pola yang terbukti dipakai saat audit.
 #
-# Usage (from the repo root, with the stack already up):
-#   docker compose cp docker/genieacs/presets/default.js         mongo:/tmp/default.js
-#   docker compose cp docker/genieacs/presets/default-optical.js mongo:/tmp/default-optical.js
-#   docker compose cp docker/genieacs/presets/default-pppoe.js   mongo:/tmp/default-pppoe.js
-#   docker compose cp docker/genieacs/presets/apply.sh           mongo:/tmp/apply.sh
-#   docker compose exec mongo sh /tmp/apply.sh
-#   docker compose restart genieacs-cwmp
+# DUA kelompok preset:
+#   LAMA (fleet, channel "default") = provision default + default-optical +
+#     default-pppoe. ISINYA TIDAK disentuh skrip ini (sudah live, tak berubah di
+#     Fase 1). Hanya PRECONDITION-nya di-$set bila DEFAULT_PRESET_PRECONDITION
+#     diisi (Fase 1: kecualikan 3 SN uji).
+#   BARU (v0.29.2) = boss-discovery / boss-hosts / boss-optical / boss-pppoe,
+#     MASING-MASING channel sendiri (Keputusan D: fault satu channel tidak
+#     menghentikan channel lain). Konvergen: {path} daily/hourly (bukan minutes),
+#     nol indeks hardcode (lihat boss-*.js). Precondition dari
+#     BOSS_PRESET_PRECONDITION.
 #
-# v0.9.5 (2026-09-02): added default-pppoe (nilai leaf koneksi PPPoE —
-# Username/ConnectionStatus/ExternalIPAddress/Uptime/Name, {value: hourly}).
-# Provision terpisah, isolasi sama seperti default-optical: fault di sini
-# tidak menghentikan declare SSID/Hosts/MAC di "default". BUKAN root refresh.
+# Variabel (di-set via `docker compose exec -e`):
+#   BOSS_PRESET_PRECONDITION     (WAJIB) precondition 4 preset boss-*.
+#       Fase 1: 'DeviceID.SerialNumber = "SNa" OR DeviceID.SerialNumber = "SNb"
+#                OR DeviceID.SerialNumber = "SNc"' (HANYA 3 modem uji).
+#       Fase 2 (rollout fleet, setelah lampu hijau): 'true'.
+#   DEFAULT_PRESET_PRECONDITION  (opsional) bila diisi, $set precondition preset
+#       "default". Fase 1: 'DeviceID.SerialNumber <> "SNa" AND
+#       DeviceID.SerialNumber <> "SNb" AND DeviceID.SerialNumber <> "SNc"'.
+#       Dikosongkan -> preset "default" TIDAK disentuh sama sekali.
+#   Nilai precondition dibaca mongosh dari process.env (BUKAN diinterpolasi
+#   shell) -> aman walau berisi tanda kutip/spasi.
+#
+# Usage (dari repo root, stack sudah up):
+#   for f in boss-discovery boss-hosts boss-optical boss-pppoe apply; do \
+#     docker compose cp docker/genieacs/presets/$f.js mongo:/tmp/$f.js 2>/dev/null; done
+#   docker compose cp docker/genieacs/presets/apply.sh mongo:/tmp/apply.sh
+#   docker compose exec \
+#     -e BOSS_PRESET_PRECONDITION='...' \
+#     -e DEFAULT_PRESET_PRECONDITION='...' \
+#     mongo sh /tmp/apply.sh
+#   docker compose restart genieacs-cwmp   # WAJIB: dokumen preset/provision BARU
+#                                          # baru efektif setelah cwmp di-restart
+#                                          # (cache ~5,5 menit hanya untuk EDIT
+#                                          # dokumen yang SUDAH ada).
 
 set -e
 
-MONGO_URI="mongodb://${MONGO_DB_USER}:${MONGO_DB_PASSWORD}@localhost/${MONGO_DB_NAME}?authSource=admin"
+: "${BOSS_PRESET_PRECONDITION:?BOSS_PRESET_PRECONDITION wajib di-set}"
+
+MONGO_URI="mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@localhost/admin?authSource=admin"
 
 mongosh --quiet "$MONGO_URI" --eval "
-const defaultScript = require('fs').readFileSync('/tmp/default.js', 'utf8');
-const opticalScript = require('fs').readFileSync('/tmp/default-optical.js', 'utf8');
-const pppoeScript = require('fs').readFileSync('/tmp/default-pppoe.js', 'utf8');
+const gdb = db.getSiblingDB('genieacs');
+const boss = process.env.BOSS_PRESET_PRECONDITION;
+const defPre = process.env.DEFAULT_PRESET_PRECONDITION || '';
 
-db.provisions.updateOne(
-  { _id: 'default' },
-  { \$set: { script: defaultScript } },
-  { upsert: true }
-);
+const files = {
+  'boss-discovery': '/tmp/boss-discovery.js',
+  'boss-hosts':     '/tmp/boss-hosts.js',
+  'boss-optical':   '/tmp/boss-optical.js',
+  'boss-pppoe':     '/tmp/boss-pppoe.js'
+};
 
-db.provisions.updateOne(
-  { _id: 'default-optical' },
-  { \$set: { script: opticalScript } },
-  { upsert: true }
-);
+for (const name in files) {
+  const script = require('fs').readFileSync(files[name], 'utf8');
+  gdb.provisions.updateOne({ _id: name }, { \$set: { script: script } }, { upsert: true });
+  gdb.presets.updateOne(
+    { _id: name },
+    { \$set: {
+        weight: 0,
+        precondition: boss,
+        channel: name,
+        configurations: [ { type: 'provision', name: name, args: [] } ]
+    } },
+    { upsert: true }
+  );
+  print('upsert preset+provision ' + name);
+}
+print('precondition boss-*: ' + boss);
 
-db.provisions.updateOne(
-  { _id: 'default-pppoe' },
-  { \$set: { script: pppoeScript } },
-  { upsert: true }
-);
+if (defPre !== '') {
+  const r = gdb.presets.updateOne({ _id: 'default' }, { \$set: { precondition: defPre } });
+  print('default precondition di-set (matched=' + r.matchedCount + ', modified=' + r.modifiedCount + '): ' + defPre);
+} else {
+  print('default precondition TIDAK disentuh (DEFAULT_PRESET_PRECONDITION kosong)');
+}
 
-db.presets.updateOne(
-  { _id: 'default' },
-  {
-    \$set: {
-      channel: 'default',
-      configurations: [
-        { type: 'provision', name: 'default', args: [] },
-        { type: 'provision', name: 'default-optical', args: [] },
-        { type: 'provision', name: 'default-pppoe', args: [] }
-      ]
-    }
-  },
-  { upsert: true }
-);
-
-print('Applied. Remember: docker compose restart genieacs-cwmp');
+print('Selesai. JANGAN lupa: docker compose restart genieacs-cwmp');
 "

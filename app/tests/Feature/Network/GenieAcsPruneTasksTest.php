@@ -12,6 +12,11 @@ use Tests\TestCase;
  *  - dry-run (default) TIDAK menghapus apa pun;
  *  - --execute menghapus task lama + fault task_* pasangan/yatim, TIDAK
  *    menyentuh fault channel non-task.
+ *
+ * v0.29.2 — retensi fault channel NON-task (default / boss-* / dll.):
+ *  - saklar config default OFF → tidak menghapus apa pun meski --execute;
+ *  - saklar ON + --execute → hapus fault non-task > ambang, SARING task_*;
+ *  - dry-run tak menghapus apa pun; ambang umur dipakai sebagai cutoff.
  */
 class GenieAcsPruneTasksTest extends TestCase
 {
@@ -168,5 +173,107 @@ class GenieAcsPruneTasksTest extends TestCase
             ->assertSuccessful();
 
         Http::assertNotSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), 'task_TASK1'));
+    }
+
+    /**
+     * v0.29.2 — fake NBI untuk uji retensi fault NON-task. Faults GET dibedakan
+     * berdasarkan query: ber-channel ^task_ (jalur task_*, kosong di sini) vs
+     * ber-timestamp $lt (jalur collectNonTaskFaultsOlderThan: campuran
+     * default/boss-auto-wan/task_* — task_* HARUS disaring PHP). Tasks kosong.
+     */
+    private function fakeNbiForFaultRetention(): void
+    {
+        Sleep::fake();
+        Http::fake([
+            'genieacs-nbi:7557/tasks/*' => function ($request) {
+                if ($request->method() === 'DELETE') {
+                    return Http::response('', 200);
+                }
+                parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $params);
+                $q = self::query($params);
+                if (isset($q['name']) && is_array($q['name']) && isset($q['name']['$nin'])) {
+                    return Http::response([], 200);
+                }
+
+                return Http::response([], 200, ['total' => '0']);
+            },
+            'genieacs-nbi:7557/faults/*' => function ($request) {
+                if ($request->method() === 'DELETE') {
+                    return Http::response('', 200);
+                }
+                parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $params);
+                $q = self::query($params);
+                // Hitungan/daftar task_* (query ber-channel regex) — kosong.
+                if (isset($q['channel'])) {
+                    return Http::response([], 200, ['total' => '0']);
+                }
+
+                // collectNonTaskFaultsOlderThan: query timestamp $lt, tanpa channel.
+                return Http::response([
+                    ['_id' => 'DEV-X:default', 'channel' => 'default'],
+                    ['_id' => 'DEV-Y:boss-auto-wan', 'channel' => 'boss-auto-wan'],
+                    ['_id' => 'DEV-Z:task_SHOULD_STAY', 'channel' => 'task_SHOULD_STAY'],
+                ], 200);
+            },
+        ]);
+    }
+
+    public function test_non_task_fault_retention_is_off_by_default_even_with_execute(): void
+    {
+        config()->set('services.genieacs.fault_retention_enabled', false);
+        $this->fakeNbiForFaultRetention();
+
+        $this->artisan('genieacs:prune-tasks', ['--execute' => true])->assertSuccessful();
+
+        Http::assertNotSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), '/faults/') && str_contains($r->url(), 'default'));
+        Http::assertNotSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), '/faults/') && str_contains($r->url(), 'boss-auto-wan'));
+    }
+
+    public function test_non_task_fault_retention_deletes_old_non_task_faults_when_switch_on(): void
+    {
+        config()->set('services.genieacs.fault_retention_enabled', true);
+        $this->fakeNbiForFaultRetention();
+
+        $this->artisan('genieacs:prune-tasks', ['--execute' => true])->assertSuccessful();
+
+        // Fault channel non-task (default + boss-auto-wan residu) dihapus.
+        Http::assertSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), '/faults/') && str_contains($r->url(), 'default'));
+        Http::assertSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), '/faults/') && str_contains($r->url(), 'boss-auto-wan'));
+        // task_* yang ikut terbawa query timestamp DISARING di PHP → tak dihapus
+        // lewat jalur retensi ini (itu jalur pasangan/yatim yang terpisah).
+        Http::assertNotSent(fn ($r) => $r->method() === 'DELETE' && str_contains($r->url(), 'task_SHOULD_STAY'));
+    }
+
+    public function test_non_task_fault_retention_dry_run_deletes_nothing_even_when_switch_on(): void
+    {
+        config()->set('services.genieacs.fault_retention_enabled', true);
+        $this->fakeNbiForFaultRetention();
+
+        $this->artisan('genieacs:prune-tasks')->assertSuccessful(); // default dry-run
+
+        Http::assertNotSent(fn ($r) => $r->method() === 'DELETE');
+    }
+
+    public function test_non_task_fault_retention_uses_the_age_threshold_cutoff(): void
+    {
+        config()->set('services.genieacs.fault_retention_enabled', true);
+        $this->fakeNbiForFaultRetention();
+
+        $this->artisan('genieacs:prune-tasks', ['--execute' => true, '--fault-older-than-days' => 30])
+            ->assertSuccessful();
+
+        Http::assertSent(function ($r) {
+            if ($r->method() !== 'GET' || ! str_contains($r->url(), '/faults/')) {
+                return false;
+            }
+            parse_str((string) parse_url($r->url(), PHP_URL_QUERY), $params);
+            $q = json_decode($params['query'] ?? '{}', true) ?: [];
+            if (! isset($q['timestamp']['$lt'])) {
+                return false;
+            }
+            $cutoff = \Illuminate\Support\Carbon::parse($q['timestamp']['$lt']);
+
+            return abs($cutoff->diffInDays(now()) - 30) < 1.0;
+        });
     }
 }

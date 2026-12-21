@@ -11286,3 +11286,88 @@ compose run` yang mewarisi `env_file` + named volume), bukan `docker run` lepas.
 
 **Quirk NBI**: `countTasks([])` / query `[]` kosong → NBI balas kosong (cURL 52). Untuk hitung total pakai
 request tanpa param `query` (header `total`) atau query objek `{...}`, jangan array `[]`.
+
+## GenieACS Perawatan — Preset `default` konvergen (4 channel boss-*) + Retensi Fault Non-task (v0.29.2)
+
+Sub-versi kedua cluster v0.29.0. **DITUTUP 2026-12-21** — merged `develop`→`main`,
+tag anotasi `v0.29.2` (Agung uji UI: OK); cabang topik
+`v0.29.2-genieacs-preset-default`, Fase 1/1b/2 dieksekusi 2026-12-21. Detail penuh:
+CHANGELOG v0.29.2. Ringkasan untuk debugging masa depan:
+
+**Bundel satu-channel `default` lama dipecah jadi 4 channel/preset `boss-*`**
+(dikelola via NBI REST `PUT /presets/<id>`, BUKAN file repo — file `.js` di
+`docker/genieacs/presets/` hanya sumber, runtime baca mongo): `boss-discovery`
+(SSID/WAN/MAC/UpTime + penemuan container, `{path:daily}`), `boss-hosts`
+(Connected Clients `Hosts.Host.*`, `{path:hourly}`), `boss-optical` (RX/TX),
+`boss-pppoe` (leaf PPPoE). **Isolasi: fault satu channel TIDAK menghentikan baca
+channel lain** (akar perbaikan — dulu satu fault `default` memblok semua).
+
+**Akar non-konvergensi lama = `{path: minutes}` (60 dtk == interval Inform) →
+re-walk pohon TIAP Inform** (ratusan–1.019 GetParameterNames/sesi) + indeks
+hardcode spekulatif (±48% balas 9005). Fix: `{path}` → `daily`/`hourly`, indeks
+hardcode → wildcard di bawah instance yang ditemukan. Semua path yang DIKONSUMSI
+BOSS tetap terbaca (resolver menelusuri semua instance via `sortedInstanceKeys`).
+
+**KETERBATASAN DITERIMA (opsi A, keputusan Agung Fase 1b) — boss-hosts tak
+konvergen di device ber-host-banyak:** `Hosts.Host.*` rediscovery di device
+dengan banyak host (mis. H3-2S XPON 19-20 host) melampaui batas **JUMLAH RPC per
+sesi** → fault `too_many_rpcs`. **PENTING: `too_many_rpcs` ≠ `too_many_commits`;
+`GENIEACS_MAX_COMMIT_ITERATIONS` TIDAK mengatur batas RPC** — menaikkannya ke 256
+diuji (Fase 1b) dan NOL efek. Jadi jangan coba memperbaiki `too_many_rpcs` dengan
+MAX_COMMIT. Fleet-wide ~60-70 device (H3-2S/F663/M63X/dll) membawa fault
+boss-hosts terisolasi ini; RX/PPPoE/SSID/MAC mereka TETAP segar (isolasi) — ini
+graceful degradation yang diterima, bukan bug. AssociatedDevice DIHAPUS PERMANEN
+dari boss-hosts (tak dibaca kode BOSS, firmware fleet tak mengeksposnya).
+
+**`GENIEACS_MAX_COMMIT_ITERATIONS`** = literal di `docker-compose.yml` (service
+`genieacs-cwmp`), nilai **128** (final v0.29.2). Ubah → `docker compose up -d
+--no-deps genieacs-cwmp`. **IP cwmp di-pin `${GENIEACS_CWMP_INTERNAL_IP}`
+(172.28.0.226)** → recreate TIDAK mengubah IP → nginx stream 7547 tetap valid
+(tak perlu restart nginx untuk recreate cwmp — beda dari aturan boss-app).
+
+**Preset `default` dinonaktifkan fleet-wide** dengan precondition never-match
+`DeviceID.SerialNumber = "__BOSS_DEFAULT_DISABLED__"` (TIDAK dihapus — rollback
+mudah). boss-* precondition = `true`. `boss-auto-wan`/`default-wan` tak disentuh.
+
+**Cara apply preset**: provision statik (`default-optical`/`default-pppoe`/`default-wan`)
+pakai runbook `docker/genieacs/presets/apply.sh` (mongosh/NBI). Preset boss-*
+(discovery/hosts/optical/pppoe) + precondition dikelola lewat **NBI REST**
+`PUT /presets/<id>` — `precondition` = string ekspresi: `true` (fleet-wide),
+`DeviceID.SerialNumber = "SN"` (scope), atau `__BOSS_DEFAULT_DISABLED__`
+(never-match = nonaktif). **EDIT preset/precondition yang SUDAH ada berlaku via
+cache cwmp ~5,5 menit TANPA restart**; preset BARU (dokumen belum pernah ada)
+butuh `docker compose restart genieacs-cwmp` sekali. Sumber kebenaran runtime =
+mongo via NBI (file `.js` di repo hanya sumber/acuan).
+
+**Retensi fault NON-task** (`GenieAcsPruneTasks`, saklar
+`GENIEACS_FAULT_RETENTION_ENABLED` di **app/.env** default OFF, ambang
+`GENIEACS_FAULT_RETENTION_DAYS`=14). **Var app/.env dibaca Dotenv per proses
+fresh (config TAK di-cache) → menyalakannya TIDAK perlu recreate container**
+(cukup edit app/.env, verifikasi `config('services.genieacs.fault_retention_enabled')`).
+Prune terjadwal 02:30 (`--execute`) menghapus fault channel NON-`task_*` > N hari
+via NBI; dry-run default. task_* & pasangan/yatim = jalur v0.29.1.
+
+**Mengganti target ZTE uji / memilih device uji unbound:** device GenieACS yang
+unbound = TIDAK ada baris `cpe_devices` dengan `serial_number` itu. Mayoritas
+fleet ter-bind; cari unbound via diff NBI (`_deviceId._ProductClass` + `_lastInform`
+recent) vs `cpe_devices`. **`_id` GenieACS tersimpan URL-ENCODED** (ProductClass
+ber-spasi/strip → `H3%2D2S%20XPON`); `resolveDeviceSummary($id)` butuh `_id`
+PERSIS apa adanya dari NBI (jangan ketik ulang dengan spasi/strip literal → null).
+
+**Rollback v0.29.2**: `/opt/boss-backups/genieacs-v0.29.2-20261220T211647/`
+→ `sh rollback.sh --execute` (mongorestore presets+provisions pra-v0.29.2: hapus
+boss-*, `default`→"true") → `docker compose restart genieacs-cwmp`; MAX_COMMIT
+dari `docker-compose.yml.pre-maxcommit256-*`; app/.env saklar retensi → false.
+
+**Live drift `/opt/boss-app` (develop checkout) DIREKONSILIASI saat TUTUP
+SUB-VERSI** (merge topik→develop, lalu `/opt/boss-app` checkout develop):
+`app/config/services.php` + `app/app/Console/Commands/GenieAcsPruneTasks.php`
+(dulu di-`git checkout <topic> -- <file>`, pola v0.7.8) kini identik develop;
+app/.env saklar retensi TETAP ON; `docker-compose.yml` net-nol (tetap 128).
+Preset boss-* hidup di mongo (NBI).
+
+**Backlog v0.29.2**: Connected Clients (`Hosts.Host.*`) **on-demand** untuk modem
+ramai host — ganti rediscovery fleet-wide `boss-hosts` (yang re-fault
+`too_many_rpcs` di ~60-70 device) dengan `refreshObject Hosts.Host` sekali saat
+admin membuka Detail CPE / butuh daftar klien, bukan tiap Inform. Menghilangkan
+fault boss-hosts terisolasi tanpa mengorbankan daftar klien saat dibutuhkan.

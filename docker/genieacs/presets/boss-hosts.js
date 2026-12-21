@@ -33,5 +33,8 @@ declare("InternetGatewayDevice.LANDevice.*.Hosts.Host.*.Active", {value: hourly}
 // AssociatedDevice TIDAK dibaca kode BOSS mana pun (grep-confirmed) dan firmware
 // fleet ini memang tak mengekspos AssociatedDevice via wildcard (temuan lama
 // default.js). Menghapusnya: nol kehilangan fungsi BOSS, boss-hosts konvergen.
-// CATATAN: ini MENYIMPANG dari Keputusan D ("AssociatedDevice dipertahankan") —
-// butuh konfirmasi Agung sebelum fleet (lihat pertanyaan keputusan di laporan).
+// KEPUTUSAN AGUNG (v0.29.2 Fase 1b, 2026-12-21): AssociatedDevice DIHAPUS
+// PERMANEN dari channel ini. Menyimpang dari Keputusan D awal ("AssociatedDevice
+// dipertahankan"), disetujui Agung karena NOL fungsi BOSS yang bergantung padanya
+// (grep-confirmed) dan firmware fleet ini tak mengeksposnya via wildcard. Final,
+// bukan lagi "pending konfirmasi".

@@ -3,12 +3,12 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
-## v0.29.2 — Perbaikan Preset `default` GenieACS (konvergen) + Retensi Fault Non-task — In Progress (Fase 1)
+## v0.29.2 — Perbaikan Preset `default` GenieACS (konvergen) + Retensi Fault Non-task — Fase 1/1b/2 SELESAI (menunggu uji Agung + TUTUP SUB-VERSI)
 
 Sub-versi kedua cluster v0.29.0. **BELUM merged/tagged** — cabang topik
 `v0.29.2-genieacs-preset-default` (worktree), Fase 1 (implementasi + uji 3 modem
-uji) menunggu lampu hijau Agung sebelum rollout fleet. Keputusan Agung: Paket
-A + B + D.
+uji); Fase 1b (uji MAX_COMMIT 256 + 2 ZTE) + Fase 2 (rollout fleet + retensi ON)
+dijalankan 2026-12-21 atas keputusan Agung. Keputusan Agung: Paket A + B + D.
 
 - **Pecah bundel satu-channel `default` menjadi 4 channel/preset terpisah
   (Keputusan D)** — nama konsisten berawalan `boss-`:
@@ -25,7 +25,9 @@ A + B + D.
     AssociatedDevice ada/value-only/dihapus, `{path}` 4-leaf/1-leaf). AssociatedDevice
     untuk sementara DIHAPUS dari channel ini (terbukti BUKAN penyebab, dan tak
     dibaca kode BOSS). **MENYIMPANG dari Keputusan D — bentuk final boss-hosts
-    menunggu keputusan Agung (lihat laporan Fase 1).** Isolasi tetap bekerja:
+    DIPUTUSKAN opsi A (Fase 1b): MAX_COMMIT=256 diuji & GAGAL (fault `too_many_rpcs`
+    tak diatur MAX_COMMIT) → kembali 128, terima fault boss-hosts terisolasi.**
+    Isolasi tetap bekerja:
     fault boss-hosts TIDAK menghentikan baca RX/PPPoE/SSID/MAC.
   - **`boss-optical`** (`boss-optical.js`) — RX/TX optik (isi identik
     `default-optical.js`).
@@ -57,6 +59,84 @@ A + B + D.
   Fault yang masih berulang (timestamp segar) otomatis dikecualikan oleh ambang
   umur. Test terfokus 4 kasus baru (filter channel, ambang umur, dry-run, saklar
   OFF nol hapus) hijau.
+
+### Fase 1b — uji MAX_COMMIT=256 (opsi C) + 2 ZTE baru (2026-12-21)
+
+**Hasil: opsi C GAGAL untuk boss-hosts → adopsi opsi A** (kembali 128, terima
+fault boss-hosts terisolasi di device ber-host-banyak). `GENIEACS_MAX_COMMIT_ITERATIONS`
+dinaikkan 128→256 di `docker-compose.yml` (1 recreate cwmp), observasi 60 menit:
+- **boss-hosts CMDCA473340F (19-20 host) TETAP tak konvergen di 256** — fault-nya
+  `too_many_rpcs` (batas JUMLAH RPC per sesi), BUKAN `too_many_commits`;
+  `MAX_COMMIT_ITERATIONS` tidak menyentuh batas RPC → 256 nol efek. Fault basi
+  dihapus dulu agar uji adil → re-fault r1→r3 sepanjang jam.
+- **2 ZTE unbound baru KONVERGEN PENUH di semua channel termasuk boss-hosts**:
+  `ZICG297B8C3E` (ZTE F663NV3a, 3 host), `ZICG2966A794` (ZTE M63X XPON, 10 host)
+  — faults=0 sepanjang jam. (`ZICG298D5FA2` dormant dibiarkan, keputusan 4.)
+- CMDCA20FA849 faults=0; beban cwmp tak memburuk (CPU ≤ baseline 40%, MEM stabil
+  ~0,5 GiB); fleet default stabil; RX/PPPoE/SSID/MAC keempat device terbaca &
+  segar — termasuk CMDCA473340F yang terbaca MESKI boss-hosts fault (isolasi).
+- **MAX_COMMIT dikembalikan 256→128** (restart digabung dengan restart Fase 2).
+- **AssociatedDevice DIHAPUS PERMANEN dari boss-hosts (keputusan Agung Fase 1b)**
+  — final, bukan "pending"; nol fungsi BOSS yang bergantung + firmware fleet tak
+  mengeksposnya via wildcard.
+
+### Fase 2 — rollout fleet + retensi fault non-task ON (2026-12-21)
+
+- **Preset boss-* precondition → `true` (SELURUH fleet); preset `default`
+  DINONAKTIFKAN** dengan precondition never-match
+  (`DeviceID.SerialNumber = "__BOSS_DEFAULT_DISABLED__"`, TIDAK dihapus — mudah
+  rollback). `boss-auto-wan`/`default-wan` tak disentuh. 1 recreate cwmp (gabung
+  revert 128). IP cwmp di-pin → nginx stream 7547 tak terputus.
+- **91 fault channel `default` yatim dihapus** → 0, nol regenerasi (konfirmasi
+  preset default benar-benar mati; sudah dibackup Fase 0).
+- **Retensi fault non-task ON** — `GENIEACS_FAULT_RETENTION_ENABLED=true` di
+  `app/.env` (dibaca Dotenv per proses fresh; config tak di-cache → recreate/
+  nginx TIDAK diperlukan untuk var ini, diverifikasi `config()=true`). Dry-run:
+  **0 fault non-task >14 hari saat ini** (mekanisme bersenjata; prune terjadwal
+  02:30 akan menghapus saat ada yang menua). `--execute` lewat NBI saja.
+- **Observasi fleet 60 menit — LULUS, tanpa STOP/rollback**:
+  - boss-optical/boss-pppoe: **0 selama ~52 menit**, lalu 2-3 device di akhir
+    (GM220-S/H3-2s/M63X — device yang juga fault discovery, kemungkinan transien
+    saat jendela discovery sekali/device) — jauh di bawah ambang STOP 20, tidak
+    naik mendekatinya.
+  - boss-hosts: plateau ~63→71 device ber-host-banyak (fault terisolasi, opsi A).
+  - boss-discovery: 0 (konvergen; 1-2 device transien di akhir).
+  - Fleet `default`: 0 (mati bersih, nol regenerasi).
+  - Outage Engine tak terganggu: online_total 305-311 (baseline 309, drop maks
+    ~1,3% ≪ 5%); `outage:vlan9-sweep` & `cpe:sync-device-status` DONE tanpa error.
+  - laravel.log: **0 error PRODUKSI** (11 `testing.ERROR` berasal dari full test
+    suite paralel, bukan rollout).
+  - cwmp CPU 8-48% / MEM 463-520 MiB (≈ baseline), tak memburuk.
+  - 5 sampel pelanggan beragam model (GM220-S/F663NV9/M63X/H3-2s/GL-01): RX
+    terbaca semua (Kasimin RX -20,32→-20,46 = segar); PPPoE/SSID/MAC terbaca 4/5
+    (Narti F663NV9 pppoe/mac null — pra-ada, identik sebelum/sesudah, bukan
+    regresi rollout).
+
+### Konfigurasi & rollback v0.29.2
+
+- **`GENIEACS_MAX_COMMIT_ITERATIONS`** ada di `docker-compose.yml` (service
+  `genieacs-cwmp`, literal, bukan `${VAR}`). Nilai final v0.29.2: **128** (opsi
+  A). Ubah = edit nilai → `docker compose up -d --no-deps genieacs-cwmp`
+  (recreate; IP cwmp di-pin `${GENIEACS_CWMP_INTERNAL_IP}` → 7547/nginx stream
+  tak terputus). **`too_many_rpcs` tidak diatur var ini** — menaikkannya tak
+  menolong boss-hosts di device ber-host-banyak.
+- **4 channel boss-*** (`boss-discovery`/`boss-hosts`/`boss-optical`/`boss-pppoe`)
+  + `default` (disabled never-match) + `boss-auto-wan` dikelola via NBI REST
+  (`PUT /presets/<id>`). Fault `boss-hosts` `too_many_rpcs` di device ber-host-
+  banyak = keterbatasan DITERIMA (isolasi menjaga RX/PPPoE/SSID/MAC segar).
+- **Retensi fault non-task**: saklar `GENIEACS_FAULT_RETENTION_ENABLED`
+  (`app/.env`, default OFF di kode), ambang `GENIEACS_FAULT_RETENTION_DAYS` (14).
+  `genieacs:prune-tasks` (dry-run default; terjadwal 02:30 `--execute`) — hanya
+  hapus fault channel NON-`task_*` > N hari; task_* & pasangannya jalur v0.29.1.
+- **Rollback** (`/opt/boss-backups/genieacs-v0.29.2-20261220T211647/`):
+  `sh rollback.sh --execute` → mongorestore presets+provisions pra-v0.29.2
+  (hapus boss-*, `default`→"true"), lalu `docker compose restart genieacs-cwmp`.
+  MAX_COMMIT dari `docker-compose.yml.pre-maxcommit256-*`. app/.env:
+  `GENIEACS_FAULT_RETENTION_ENABLED=false`.
+- **Live drift sengaja di `/opt/boss-app` (develop checkout), direkonsiliasi saat
+  TUTUP SUB-VERSI**: `app/config/services.php` + `app/app/Console/Commands/GenieAcsPruneTasks.php`
+  (di-`git checkout` dari cabang topik agar retensi jalan live), app/.env saklar
+  ON. Preset boss-* hidup di mongo GenieACS (via NBI), bukan di file repo.
 
 ## v0.29.1 — Tambal Probe GenieACS (skip offline + dedupe) + Net-nol refreshObject + Retensi Task
 

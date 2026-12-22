@@ -15,6 +15,7 @@ use App\Models\CommissionRate;
 use App\Models\CpeDevice;
 use App\Models\Customer;
 use App\Models\CustomerContact;
+use App\Models\CustomerFamilyNumber;
 use App\Models\Invoice;
 use App\Models\PppPackage;
 use App\Models\Referrer;
@@ -25,6 +26,7 @@ use App\Services\Billing\InvoicePdfSendService;
 use App\Services\Billing\SubscriptionFeeException;
 use App\Services\Billing\SubscriptionFeeService;
 use App\Services\CommissionAttributionService;
+use App\Services\Customer\CustomerFamilyNumberService;
 use App\Services\Customers\CustomerNotificationOptOutService;
 use App\Services\Network\CpeBindingService;
 use App\Services\Network\Outage\CustomerInstallAddressService;
@@ -45,6 +47,9 @@ class CustomerShow extends Component
     use AuthorizesRequests;
 
     public Customer $customer;
+
+    // v0.29.3 — input nomor keluarga baru (panel "Nomor Keluarga").
+    public string $newFamilyNumber = '';
 
     // v0.13.5.3 — kirim PDF invoice via WhatsApp (modal konfirmasi, pola sama
     // dengan InvoiceIndex — property/method identik agar partial modal reuse).
@@ -414,6 +419,28 @@ class CustomerShow extends Component
     {
         $this->authorize('update', $this->customer);
         $this->editingProfile = true;
+    }
+
+    /**
+     * v0.29.3 — tambah nomor keluarga (maks 3, unik global, normalisasi 62...).
+     * Identifikasi bot: pesan dari nomor keluarga → menu pelanggan.
+     */
+    public function addFamilyNumber(CustomerFamilyNumberService $family): void
+    {
+        $this->authorize('update', $this->customer);
+
+        try {
+            $family->add($this->customer, $this->newFamilyNumber, auth()->id());
+            $this->newFamilyNumber = '';
+        } catch (\InvalidArgumentException $e) {
+            $this->addError('newFamilyNumber', $e->getMessage());
+        }
+    }
+
+    public function removeFamilyNumber(int $id, CustomerFamilyNumberService $family): void
+    {
+        $this->authorize('update', $this->customer);
+        $family->remove($this->customer, $id);
     }
 
     public function updateProfile(UpdateCustomerAction $action): void
@@ -843,6 +870,11 @@ class CustomerShow extends Component
             ->get();
 
         return view('livewire.customers.customer-show', [
+            // v0.29.3 — nomor keluarga (maks 3) untuk identifikasi bot WhatsApp.
+            'familyNumbers' => CustomerFamilyNumber::query()
+                ->where('customer_id', $this->customer->id)
+                ->orderBy('id')
+                ->get(['id', 'phone_number']),
             'incomingWhatsappMessages' => $incomingWhatsappMessages,
             'contacts' => $this->customer->contacts()->latest()->get(),
             'timelineEntries' => $this->customer->timelineEntries()->with('actor')->paginate(15),

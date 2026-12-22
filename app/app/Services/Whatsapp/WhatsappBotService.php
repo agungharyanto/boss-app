@@ -4,6 +4,8 @@ namespace App\Services\Whatsapp;
 
 use App\Enums\CpeActionType;
 use App\Enums\InvoiceStatus;
+use App\Enums\OutageScopeType;
+use App\Enums\OutageStatus;
 use App\Enums\WhatsappBotState;
 use App\Enums\WhatsappEventType;
 use App\Jobs\ApplyCustomerWifiChangeJob;
@@ -20,6 +22,7 @@ use App\Models\WhatsappBotSetting;
 use App\Models\WhatsappIncomingMessage;
 use App\Models\WhatsappSession;
 use App\Services\Company\CompanyProfileService;
+use App\Services\Customer\CustomerFamilyNumberService;
 use App\Services\Network\CpeActionService;
 use App\Services\Network\CpeParameterResolverService;
 use App\Services\Network\Outage\OutageTicketService;
@@ -48,10 +51,9 @@ class WhatsappBotService
 {
     public function __construct(
         private readonly WhatsappBotSessionService $sessions,
-        private readonly \App\Services\Customer\CustomerFamilyNumberService $family,
+        private readonly CustomerFamilyNumberService $family,
         private readonly WhatsappGatewayService $gateway,
         private readonly CpeActionService $cpe,
-        private readonly CustomerAutoSendGate $gate,
         private readonly CompanyProfileService $company,
         private readonly CpeParameterResolverService $wlan,
         private readonly OutageTicketService $tickets,
@@ -159,7 +161,7 @@ class WhatsappBotService
 
     /**
      * @return array{0:int,1:WhatsappBotSetting}|null tenant+settings bila bot ON
-     *   dan nomor diizinkan; null bila tidak (perilaku lama).
+     *                                                dan nomor diizinkan; null bila tidak (perilaku lama).
      */
     private function gateContext(string $phone, ?int $resellerId): ?array
     {
@@ -545,7 +547,7 @@ class WhatsappBotService
 
         if ($linkState !== null) {
             $incident = OutageIncident::query()->find($linkState->current_incident_id);
-            if ($incident !== null && $incident->status === \App\Enums\OutageStatus::Open) {
+            if ($incident !== null && $incident->status === OutageStatus::Open) {
                 $this->tickets->open($incident, 'pelanggan lapor internet mati via bot WhatsApp', $customer->name);
 
                 return $incident;
@@ -563,10 +565,10 @@ class WhatsappBotService
             return OutageIncident::create([
                 'tenant_id' => $tenantId,
                 'code' => 'G'.str_pad((string) $n, 4, '0', STR_PAD_LEFT),
-                'scope_type' => \App\Enums\OutageScopeType::Customer,
+                'scope_type' => OutageScopeType::Customer,
                 'scope_key' => (string) $customer->id,
                 'scope_label' => $customer->name,
-                'status' => \App\Enums\OutageStatus::Open,
+                'status' => OutageStatus::Open,
                 'verified' => false,
                 'held' => false,
                 'affected_count' => 1,

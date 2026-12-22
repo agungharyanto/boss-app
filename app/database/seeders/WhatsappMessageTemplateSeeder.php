@@ -101,6 +101,33 @@ class WhatsappMessageTemplateSeeder extends Seeder
             WhatsappEventType::OutageCustomerInquiryAck->value => 'Terima kasih {customer_name}, jawaban Anda kami catat: {jawaban}.'.PHP_EOL.'{tindak_lanjut}'.PHP_EOL.'— {company_name} | CS {cs_number}',
             WhatsappEventType::OutageCustomerInquiryFollowup->value => 'Halo {customer_name}, internet Anda masih terpantau terputus. Apakah modem sudah dinyalakan kembali?'.PHP_EOL.'Balas: 1 = sudah, 2 = belum'.PHP_EOL.'— {company_name}',
             WhatsappEventType::OutageCustomerInquiryClosed->value => 'Halo {customer_name}, koneksi internet Anda sudah terpantau normal kembali ✅. Terima kasih atas informasinya.'.PHP_EOL.'— {company_name} | CS {cs_number}',
+
+            // v0.29.3 — bot menu WhatsApp pelanggan + ganti WiFi mandiri.
+            // Semua teks di bawah bisa diedit admin di Template WA (grup "Bot
+            // Pelanggan"). {salam} = pagi/siang/sore/malam otomatis (jam WIB).
+            WhatsappEventType::BotMenuCustomer->value => '{salam} Bapak/Ibu {nama} 👋 Terima kasih sudah menghubungi {perusahaan}. Ada yang bisa kami bantu? Balas dengan angka:'.PHP_EOL.'1. Konfirmasi pembayaran'.PHP_EOL.'2. Ganti nama WiFi'.PHP_EOL.'3. Ganti password WiFi'.PHP_EOL.'4. Lampu modem merah / internet mati'.PHP_EOL.'5. Pertanyaan atau keluhan lain (dibantu CS)'.PHP_EOL.'Ketik MENU kapan saja untuk kembali ke sini.',
+            WhatsappEventType::BotMenuNew->value => '{salam} 👋 Terima kasih sudah menghubungi {perusahaan}. Nomor ini belum terdaftar di sistem kami. Balas dengan angka:'.PHP_EOL.'1. Info paket & pemasangan baru'.PHP_EOL.'2. Saya sudah berlangganan (daftarkan nomor ini)'.PHP_EOL.'3. Pertanyaan lain (dibantu CS)',
+            WhatsappEventType::BotInvalidChoice->value => 'Maaf, pilihan tidak dikenali. {petunjuk}',
+            WhatsappEventType::BotCsHandoff->value => '{salam} Baik Bapak/Ibu {nama}, {catatan} Tim CS kami akan segera membantu Anda — mohon tunggu sebentar ya 🙏 — {perusahaan}',
+            WhatsappEventType::BotPaymentBill->value => 'Bapak/Ibu {nama}, berikut tagihan Anda yang belum lunas:'.PHP_EOL.'{daftar_tagihan}'.PHP_EOL.'Silakan kirim FOTO bukti transfer Anda di chat ini, nanti akan kami teruskan ke CS untuk dikonfirmasi 🙏 — {perusahaan}',
+            WhatsappEventType::BotPaymentNoBill->value => 'Bapak/Ibu {nama}, saat ini tidak ada tagihan yang belum lunas di sistem kami ✅. Jika ada pertanyaan lain, ketik MENU. Terima kasih — {perusahaan}',
+            WhatsappEventType::BotPaymentProofReceived->value => 'Terima kasih Bapak/Ibu {nama}, bukti pembayaran Anda sudah kami terima dan akan dicek oleh CS kami. Mohon tunggu konfirmasi ya 🙏 — {perusahaan}',
+            WhatsappEventType::BotWifiNoModem->value => 'Mohon maaf Bapak/Ibu {nama}, perangkat modem Anda belum terhubung ke sistem kami sehingga perubahan WiFi belum bisa dilakukan otomatis. Kami teruskan ke CS untuk dibantu ya 🙏 — {perusahaan}',
+            WhatsappEventType::BotWifiChooseModem->value => 'Bapak/Ibu {nama}, Anda memiliki lebih dari satu perangkat. Pilih perangkat yang ingin diubah dengan membalas angka:'.PHP_EOL.'{daftar_modem}',
+            WhatsappEventType::BotWifiChooseBand->value => 'Pilih jaringan WiFi yang ingin diubah, Bapak/Ibu {nama}:'.PHP_EOL.'1. 2.4 GHz'.PHP_EOL.'2. 5 GHz'.PHP_EOL.'3. Keduanya',
+            WhatsappEventType::BotWifiAskSsid->value => 'Silakan ketik NAMA WiFi (SSID) baru yang Anda inginkan, Bapak/Ibu {nama}.'.PHP_EOL.'(1–32 karakter, tanpa spasi di awal/akhir)',
+            WhatsappEventType::BotWifiAskPassword->value => 'Silakan ketik PASSWORD WiFi baru yang Anda inginkan, Bapak/Ibu {nama}.'.PHP_EOL.'(8–63 karakter, tanpa spasi di awal/akhir)',
+            WhatsappEventType::BotWifiInvalidValue->value => 'Maaf, nilai yang Anda kirim belum sesuai. {aturan}'.PHP_EOL.'Silakan ketik ulang.',
+            WhatsappEventType::BotWifiConfirm->value => '{ringkasan}'.PHP_EOL.'Balas:'.PHP_EOL.'1. Ya, terapkan'.PHP_EOL.'2. Ketik ulang',
+            WhatsappEventType::BotWifiProcessing->value => 'Baik Bapak/Ibu {nama}, sedang kami proses. WiFi Anda akan terputus sebentar lalu tersambung kembali dengan pengaturan baru. Mohon tunggu ±1 menit ya 🙏 — {perusahaan}',
+            WhatsappEventType::BotWifiSuccess->value => 'Berhasil ✅ Bapak/Ibu {nama}. {hasil}'.PHP_EOL.'Silakan sambungkan ulang perangkat Anda ke WiFi dengan pengaturan baru. Terima kasih — {perusahaan}',
+            WhatsappEventType::BotWifiFailed->value => 'Mohon maaf Bapak/Ibu {nama}, perubahan WiFi belum berhasil diterapkan. Kami teruskan ke CS untuk dibantu ya 🙏 — {perusahaan}',
+            WhatsappEventType::BotWifiOffline->value => 'Mohon maaf Bapak/Ibu {nama}, modem Anda sedang offline/bermasalah sehingga perubahan WiFi belum bisa dilakukan sekarang. Jika internet Anda sedang mati, balas MENU lalu pilih 4 untuk pengecekan gangguan. — {perusahaan}',
+            WhatsappEventType::BotWifiDailyLimit->value => 'Mohon maaf Bapak/Ibu {nama}, batas perubahan WiFi untuk hari ini sudah tercapai. Silakan coba lagi besok, atau hubungi CS jika mendesak 🙏 — {perusahaan}',
+            WhatsappEventType::BotOutageDown->value => 'Bapak/Ibu {nama}, kami cek dan memang terdeteksi gangguan pada koneksi Anda. {keterangan}'.PHP_EOL.'Nomor laporan: {kode}'.PHP_EOL.'Tim teknisi kami sedang menanganinya. Terima kasih atas kesabarannya 🙏 — {perusahaan}',
+            WhatsappEventType::BotOutageOnline->value => 'Bapak/Ibu {nama}, modem Anda saat ini terpantau ONLINE ✅. {saran}'.PHP_EOL.'Jika masih bermasalah, balas MENU lalu pilih 5 agar dibantu CS. — {perusahaan}',
+            WhatsappEventType::BotNewInfoPackage->value => '{salam} 👋 Terima kasih atas minat Anda berlangganan {perusahaan}. Tim CS kami akan segera menghubungi Anda untuk menjelaskan pilihan paket, biaya pemasangan, dan ketersediaan jaringan di lokasi Anda. Mohon tunggu ya 🙏',
+            WhatsappEventType::BotNewSubscriberAsk->value => 'Baik, untuk kami daftarkan nomor ini ke akun Anda, silakan kirim dalam satu pesan:'.PHP_EOL.'• Nama pelanggan'.PHP_EOL.'• Alamat pemasangan atau ID pelanggan'.PHP_EOL.'Nanti akan kami teruskan ke admin untuk diverifikasi. Terima kasih — {perusahaan}',
         ];
 
         Tenant::all()->each(function (Tenant $tenant) use ($defaults) {

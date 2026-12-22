@@ -10,6 +10,7 @@ use App\Console\Commands\OutageGroupConversation;
 use App\Console\Commands\OutagePrune;
 use App\Console\Commands\OutageVlan9Sweep;
 use App\Console\Commands\PruneCustomerAutoSendDecisions;
+use App\Console\Commands\PruneWhatsappBotSessions;
 use App\Console\Commands\ReconcileCpeDevices;
 use App\Console\Commands\SyncContainerStats;
 use App\Console\Commands\SyncCpeConnectedHosts;
@@ -197,3 +198,7 @@ Schedule::command(OutagePrune::class)->dailyAt('03:50')->withoutOverlapping();
 // probe sudah mencegah penumpukan baru).
 Schedule::command(GenieAcsPruneTasks::class, ['--older-than-days=7', '--execute'])
     ->dailyAt('02:30')->withoutOverlapping()->onOneServer();
+// v0.29.3 — retensi sesi bot WhatsApp pelanggan: hapus sesi tak aktif > 30 hari
+// (jeda sudah lewat). 03:40 WIB, jam sepi.
+Schedule::command(PruneWhatsappBotSessions::class)
+    ->dailyAt('03:40')->withoutOverlapping()->onOneServer();

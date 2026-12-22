@@ -81,19 +81,25 @@ class CpeDeviceController extends Controller
 
     public function setWifi(SetCpeWifiCredentialsRequest $request, CpeDevice $cpeDevice, CpeActionService $service): JsonResponse
     {
-        $log = $service->setWifiCredentials(
-            $cpeDevice,
-            $request->validated('ssid'),
-            $request->validated('password'),
-            $request->user(),
-            $request->validated('ssid_index') ?? 1,
+        // v0.29.3 — changeWifi: tolak modem offline di depan (net-nol), dukung
+        // pilihan band (ssid_indexes), tulis PreSharedKey.1 bila ada, lewati
+        // "TOKEN WIFI".
+        $log = $service->changeWifi(
+            device: $cpeDevice,
+            ssidIndexes: $request->ssidIndexes(),
+            ssid: $request->validated('ssid'),
+            password: $request->validated('password'),
+            actor: $request->user(),
+            channel: 'admin',
+            rejectOffline: true,
+            readBack: false,
         );
 
         return $this->success(
             new CpeActionLogResource($log),
             $log->status->value === 'delivered'
-                ? 'Perintah ganti WiFi terkirim — akan diterapkan saat perangkat menerima perintah ini (instan kalau Connection Request berhasil, atau saat koneksi berikutnya kalau tidak).'
-                : 'Perintah ganti WiFi GAGAL dikirim.'
+                ? 'Perintah ganti WiFi diterapkan ke perangkat (Connection Request berhasil).'
+                : 'Perintah ganti WiFi GAGAL: '.$log->failed_reason
         );
     }
 

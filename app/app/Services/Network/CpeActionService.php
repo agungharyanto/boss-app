@@ -8,6 +8,7 @@ use App\Models\CpeActionLog;
 use App\Models\CpeDevice;
 use App\Models\User;
 use Closure;
+use Illuminate\Support\Sleep;
 use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
@@ -173,6 +174,284 @@ class CpeActionService
     private function wlanConfigurationPath(int $ssidIndex, string $leaf): string
     {
         return sprintf('InternetGatewayDevice.LANDevice.1.WLANConfiguration.%d.%s', $ssidIndex, $leaf);
+    }
+
+    /**
+     * v0.29.3 — penanda SSID hotspot voucher (GM219 dkk sering punya "TOKEN
+     * WIFI" di instance 4, kadang 1/5). Instance yang SSID-nya mengandung ini
+     * (case-insensitive) TIDAK PERNAH disentuh perubahan WiFi mandiri/admin.
+     */
+    private const TOKEN_WIFI_MARKER = 'TOKEN WIFI';
+
+    public const READ_BACK_WAIT_SECONDS = 90;
+
+    /**
+     * v0.29.3 — ganti SSID/password WiFi versi LENGKAP, dipakai bersama oleh
+     * aksi admin (/cpe-devices + API) dan alur bot WhatsApp pelanggan. Berbeda
+     * dari setWifiCredentials() lama (BC, dipertahankan untuk CpeBindingService
+     * auto-provisioning + test lama) dalam hal:
+     *   - Tolak modem OFFLINE di depan (probe connection request net-nol pola
+     *     v0.29.1) → TIDAK mengantre task apa pun ke modem mati.
+     *   - Dukung beberapa instance sekaligus ($ssidIndexes, mis. [1] 2.4GHz,
+     *     [5] 5GHz, [1,5] keduanya) dalam SATU task atomik.
+     *   - Password ditulis ke KeyPassphrase + PreSharedKey.1.KeyPassphrase
+     *     (hanya bila leaf itu ADA & _writable di tree perangkat).
+     *   - Instance yang SSID-nya mengandung "TOKEN WIFI" DILEWATI; instance
+     *     yang tak ada di tree juga dilewati.
+     *   - Net-nol: task yang CR-nya TIDAK 200 (tak terjangkau saat menerapkan)
+     *     langsung dihapus (deleteTask), status Failed.
+     *   - Baca-balik opsional: verifikasi nilai SSID baru benar-benar terbaca
+     *     dari perangkat dalam ±$readBackWaitSeconds detik (bot: true/90dtk;
+     *     admin: opsional). Password tak bisa dibaca-balik (banyak firmware
+     *     mengembalikan string kosong) → sukses berbasis CR 200.
+     *
+     * `performed_by` null untuk aktor bot (pelanggan via WA); atribusi
+     * pelanggan ada di parameters: channel/customer_phone/triggered_by.
+     *
+     * @param  list<int>  $ssidIndexes
+     */
+    public function changeWifi(
+        CpeDevice $device,
+        array $ssidIndexes,
+        ?string $ssid,
+        ?string $password,
+        ?User $actor,
+        string $channel = 'admin',
+        ?string $triggeredBy = null,
+        ?string $customerPhone = null,
+        bool $rejectOffline = true,
+        bool $readBack = false,
+        int $readBackWaitSeconds = self::READ_BACK_WAIT_SECONDS,
+    ): CpeActionLog {
+        if ($ssid === null && $password === null) {
+            throw new InvalidArgumentException('Minimal salah satu dari ssid/password harus diisi.');
+        }
+
+        $ssidIndexes = array_values(array_unique(array_map('intval', $ssidIndexes)));
+        if ($ssidIndexes === []) {
+            throw new InvalidArgumentException('ssidIndexes tidak boleh kosong.');
+        }
+        foreach ($ssidIndexes as $i) {
+            if ($i < 1) {
+                throw new InvalidArgumentException('Setiap ssidIndex harus >= 1.');
+            }
+        }
+
+        $parameters = ['ssid_indexes' => $ssidIndexes, 'channel' => $channel];
+        if ($ssid !== null) {
+            $parameters['new_ssid'] = $ssid;
+        }
+        if ($password !== null) {
+            $parameters['password_changed'] = true;
+            $parameters['new_password_fingerprint'] = hash('sha256', $password);
+        }
+        if ($triggeredBy !== null) {
+            $parameters['triggered_by'] = $triggeredBy;
+        }
+        if ($customerPhone !== null) {
+            $parameters['customer_phone'] = $customerPhone;
+        }
+
+        $actionType = $ssid !== null ? CpeActionType::SetSsid : CpeActionType::SetPassword;
+        $log = $this->createLog($device, $actor, $actionType, $parameters);
+
+        try {
+            if ($device->genieacs_device_id === null) {
+                throw new RuntimeException('Device belum pernah terhubung ke GenieACS (genieacs_device_id kosong).');
+            }
+
+            if ($rejectOffline && ! $this->probeReachable($device)) {
+                $this->failLog($log, 'Modem sedang offline / tidak merespons — perubahan tidak dikirim.', $parameters);
+
+                return $log->fresh();
+            }
+
+            $wlan = $this->readWlanTree($device->genieacs_device_id);
+
+            $parameterValues = [];
+            $appliedIndexes = [];
+            $skipped = [];
+
+            foreach ($ssidIndexes as $idx) {
+                $node = $wlan[(string) $idx] ?? null;
+                $currentSsid = $node['SSID']['_value'] ?? null;
+
+                if (is_string($currentSsid) && stripos($currentSsid, self::TOKEN_WIFI_MARKER) !== false) {
+                    $skipped[(string) $idx] = 'token_wifi';
+
+                    continue;
+                }
+
+                // Instance tak hadir sama sekali di tree → tak bisa ditarget
+                // (mis. band 5 diminta padahal modem single-band).
+                if ($node === null) {
+                    $skipped[(string) $idx] = 'instance_absent';
+
+                    continue;
+                }
+
+                if ($ssid !== null) {
+                    $parameterValues[] = [$this->wlanConfigurationPath($idx, 'SSID'), $ssid, 'xsd:string'];
+                }
+
+                if ($password !== null) {
+                    $parameterValues[] = [$this->wlanConfigurationPath($idx, 'KeyPassphrase'), $password, 'xsd:string'];
+
+                    $pskNode = $node['PreSharedKey']['1']['KeyPassphrase'] ?? null;
+                    if (is_array($pskNode) && ($pskNode['_writable'] ?? false) === true) {
+                        $parameterValues[] = [$this->wlanConfigurationPath($idx, 'PreSharedKey.1.KeyPassphrase'), $password, 'xsd:string'];
+                    }
+                }
+
+                $appliedIndexes[] = $idx;
+            }
+
+            $parameters['skipped'] = $skipped;
+            $parameters['applied_indexes'] = $appliedIndexes;
+
+            if ($parameterValues === []) {
+                $this->failLog($log, 'Tidak ada instance WiFi yang bisa diubah (semua dilewati).', $parameters);
+
+                return $log->fresh();
+            }
+
+            $result = $this->genieAcsClient->sendTask($device->genieacs_device_id, [
+                'name' => 'setParameterValues',
+                'parameterValues' => $parameterValues,
+            ]);
+            $taskId = $result['task_id'];
+
+            if ($result['http_status'] !== 200) {
+                // Net-nol — tak terjangkau saat menerapkan; buang task.
+                if (is_string($taskId) && $taskId !== '') {
+                    $this->genieAcsClient->deleteTask($taskId);
+                }
+                $parameters['http_status'] = $result['http_status'];
+                $this->failLog($log, 'Modem tidak merespons saat menerapkan (HTTP '.$result['http_status'].') — task dibatalkan.', $parameters, $taskId);
+
+                return $log->fresh();
+            }
+
+            // CR 200 — task dieksekusi saat itu juga.
+            $verified = true;
+            $verifyNote = null;
+            if ($readBack && $ssid !== null) {
+                [$verified, $verifyNote] = $this->verifySsidReadBack($device, $appliedIndexes, $ssid, $readBackWaitSeconds);
+            } elseif ($readBack) {
+                $verifyNote = 'Password diterapkan (CR 200); nilai tidak dapat dibaca-balik dari perangkat.';
+            }
+
+            $parameters['verify_note'] = $verifyNote;
+
+            $log->update([
+                'genieacs_task_id' => $taskId,
+                'status' => $verified ? CpeActionStatus::Delivered : CpeActionStatus::Failed,
+                'failed_reason' => $verified ? null : ('Perubahan tidak terkonfirmasi saat baca-balik: '.$verifyNote),
+                'parameters' => $parameters,
+                'completed_at' => now(),
+            ]);
+        } catch (Throwable $e) {
+            $this->failLog($log, substr($e->getMessage(), 0, 500), $parameters);
+        }
+
+        return $log->fresh();
+    }
+
+    /**
+     * Uji keterjangkauan modem lewat connection request net-nol (pola v0.29.1):
+     * NBI balas HTTP 200 bila modem Inform dalam window CR internal (±2 dtk).
+     * Task probe non-200 dihapus sendiri oleh connectionRequestProbe (net-nol).
+     * Tidak membawa last_inform → selalu benar-benar memprobe (bukan skip).
+     */
+    public function probeReachable(CpeDevice $device): bool
+    {
+        if ($device->genieacs_device_id === null) {
+            return false;
+        }
+
+        $root = $device->tr069_root?->value ?? 'InternetGatewayDevice';
+        $out = $this->genieAcsClient->connectionRequestProbe([
+            ['device_id' => $device->genieacs_device_id, 'root' => $root],
+        ]);
+
+        return ($out[$device->genieacs_device_id]['up'] ?? false) === true;
+    }
+
+    /**
+     * @return array<string, mixed> WLANConfiguration subtree (keyed by instance string)
+     */
+    private function readWlanTree(string $genieAcsDeviceId): array
+    {
+        $tree = $this->genieAcsClient->findDeviceById($genieAcsDeviceId);
+
+        return $tree['InternetGatewayDevice']['LANDevice']['1']['WLANConfiguration'] ?? [];
+    }
+
+    /**
+     * @param  list<int>  $indexes
+     * @return array{0: bool, 1: ?string}
+     */
+    private function verifySsidReadBack(CpeDevice $device, array $indexes, string $expectedSsid, int $waitSeconds): array
+    {
+        $deviceId = (string) $device->genieacs_device_id;
+
+        // 1) Baca cepat — GenieACS umumnya sudah menulis nilai pasca-set 200.
+        if ($this->ssidMatches($deviceId, $indexes, $expectedSsid)) {
+            return [true, 'SSID terbaca sesuai nilai baru.'];
+        }
+
+        // 2) Paksa baca-balik: getParameterValues(SSID paths) + CR, lalu cek ulang.
+        $names = array_map(fn ($i) => $this->wlanConfigurationPath($i, 'SSID'), $indexes);
+        $r = $this->genieAcsClient->sendTask($deviceId, ['name' => 'getParameterValues', 'parameterNames' => $names]);
+
+        if (($r['http_status'] ?? null) === 200) {
+            return $this->ssidMatches($deviceId, $indexes, $expectedSsid)
+                ? [true, 'SSID terbaca sesuai nilai baru (baca-balik).']
+                : [false, 'nilai terbaca tidak sesuai setelah baca-balik'];
+        }
+
+        // 3) Tak terjawab segera — beri waktu hingga $waitSeconds (task menunggu
+        // Inform berikutnya), lalu cek sekali lagi. Jika tetap gagal, net-nol.
+        Sleep::for($waitSeconds)->seconds();
+        if ($this->ssidMatches($deviceId, $indexes, $expectedSsid)) {
+            return [true, 'SSID terbaca sesuai nilai baru (setelah menunggu).'];
+        }
+
+        $taskId = $r['task_id'] ?? null;
+        if (is_string($taskId) && $taskId !== '') {
+            $this->genieAcsClient->deleteTask($taskId);
+        }
+
+        return [false, "tidak terkonfirmasi dalam {$waitSeconds} detik"];
+    }
+
+    /**
+     * @param  list<int>  $indexes
+     */
+    private function ssidMatches(string $deviceId, array $indexes, string $expectedSsid): bool
+    {
+        $wlan = $this->readWlanTree($deviceId);
+        foreach ($indexes as $idx) {
+            if (($wlan[(string) $idx]['SSID']['_value'] ?? null) !== $expectedSsid) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $parameters
+     */
+    private function failLog(CpeActionLog $log, string $reason, array $parameters, ?string $taskId = null): void
+    {
+        $log->update([
+            'status' => CpeActionStatus::Failed,
+            'failed_reason' => $reason,
+            'parameters' => $parameters,
+            'genieacs_task_id' => $taskId,
+            'completed_at' => now(),
+        ]);
     }
 
     /**

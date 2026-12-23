@@ -11371,3 +11371,22 @@ ramai host — ganti rediscovery fleet-wide `boss-hosts` (yang re-fault
 `too_many_rpcs` di ~60-70 device) dengan `refreshObject Hosts.Host` sekali saat
 admin membuka Detail CPE / butuh daftar klien, bukan tiap Inform. Menghilangkan
 fault boss-hosts terisolasi tanpa mengorbankan daftar klien saat dibutuhkan.
+
+## Worktree dev — isolasi storage (governance, insiden 2026-12-23)
+
+**Container uji worktree (mis. `wt.sh`) TIDAK BOLEH me-mount `storage/` ATAU `bootstrap/cache`
+LIVE (`/opt/boss-app/app/...`).** Insiden nyata 2026-12-23 12:28: `wt.sh` me-mount storage LIVE ke
+container worktree v0.29.3 → `php artisan view:cache`/render di worktree meng-compile
+`components/sidebar.blade.php` versi worktree (punya `route('web.settings.whatsapp-bot')`) ke
+`storage/framework/views` LIVE → app develop live (yang TIDAK punya route itu) membaca compiled view
+itu → `RouteNotFoundException` → **500 di SEMUA halaman ber-sidebar**. Compiled view di-key per PATH
+sumber yang identik di kedua cabang, jadi versi worktree menimpa cache live. Kelas bug sama dengan
+"file root tertinggal dari sesi exec", tapi artefaknya compiled VIEW lintas-cabang. Pulih dengan
+`php artisan view:clear` (www-data) di live.
+
+**Aturan:**
+1. Container worktree memakai `storage` & `bootstrap/cache` MILIKNYA SENDIRI (di dalam worktree),
+   tidak pernah me-mount milik live. Minimal yang boleh dibagi (baca saja): `vendor`, `.env`,
+   `public/build`.
+2. **Setelah sesi worktree apa pun: jalankan `php artisan view:clear` di live (www-data)** sebagai
+   langkah baku — sejajar disiplin "bersihkan file root tertinggal".

@@ -162,9 +162,15 @@ class WhatsappIncomingMessageService
         // cuma belum ke-resolve. Tidak fatal (tetap ada respons, bukan
         // silent fail), tapi dicatat sebagai gap — tidak diminta scope
         // ini untuk ditangani.
-        // Media TIDAK di-routing ke state machine/fallback (bukan perintah teks).
-        if ($message->wasRecentlyCreated && ! $hasMedia) {
-            $this->routeToConversationOrFallback($senderPhone, $text, $message->reseller_id);
+        // v0.29.3 — pesan MEDIA (foto bukti transfer menu 1) dirutekan ke bot;
+        // di luar alur bot aktif, media tetap tersimpan apa adanya (tak dibalas).
+        // Pesan TEKS → routeToConversationOrFallback (outage → bot → fallback lama).
+        if ($message->wasRecentlyCreated) {
+            if ($hasMedia) {
+                app(WhatsappBotService::class)->handleInboundMedia($message);
+            } else {
+                $this->routeToConversationOrFallback($senderPhone, $text, $message->reseller_id);
+            }
         }
 
         return true;
@@ -352,6 +358,13 @@ class WhatsappIncomingMessageService
         // jalankan alur japri lama (teknisi/WO/fallback). Service di-resolve
         // lewat app() (modul Outage opsional, menghindari kopling konstruktor).
         if (app(OutageCustomerConversationService::class)->handleInboundReply($phone, $text, $resellerId)) {
+            return;
+        }
+
+        // v0.29.3 — bot menu pelanggan (prioritas 3/4): MENU + semua alur bot.
+        // Hanya menangani nomor di daftar izin saat bot ON; selain itu return
+        // false → lanjut perilaku lama (state/teknisi/fallback) di bawah.
+        if (app(WhatsappBotService::class)->handleInboundText($phone, $text, $resellerId)) {
             return;
         }
 

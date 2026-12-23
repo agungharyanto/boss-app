@@ -338,6 +338,17 @@ return [
         // (GenieACS memperbaruinya tiap re-fault) jadi otomatis dikecualikan.
         'fault_retention_enabled' => (bool) env('GENIEACS_FAULT_RETENTION_ENABLED', false),
         'fault_retention_days' => (int) env('GENIEACS_FAULT_RETENTION_DAYS', 14),
+        // v0.29.3 (perbaikan uji live A) — ambang kesegaran `_lastInform` yang
+        // dianggap "modem terjangkau" oleh CpeActionService::changeWifi (gerbang
+        // tolak-offline) DAN WhatsappBotService menu 4. AKAR insiden: fleet CMDC/
+        // CT-COM ini Inform berkala ~60 dtk tapi connection_request-nya balas 202
+        // (tak pernah 200) — probe CR sinkron keliru mencap "offline" modem yang
+        // sebenarnya online. Jadi keterjangkauan dinilai dari kesegaran Inform
+        // (bukan CR). Modem yang Inform dalam N menit terakhir = online; task
+        // setParameterValues 202 dibiarkan menunggang Inform berkala berikutnya
+        // (TIDAK dihapus), lalu dibaca-balik. 15 menit ≫ interval Inform 60 dtk,
+        // cukup ketat untuk menangkap modem yang genuinely mati.
+        'wifi_change_online_minutes' => (int) env('GENIEACS_WIFI_CHANGE_ONLINE_MINUTES', 15),
     ],
 
     // Ambang batas status online/offline CPE (CpeDeviceStatusSyncService).

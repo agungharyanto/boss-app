@@ -26,6 +26,7 @@ use App\Livewire\Commission\CommissionPaymentHistory;
 use App\Livewire\Commission\CommissionRateIndex;
 use App\Livewire\Commission\MonthlyPayoutIndex;
 use App\Livewire\Commission\TitipMasukIndex;
+use App\Livewire\Customers\AddressStandardization;
 use App\Livewire\Customers\CustomerCoordinateFill;
 use App\Livewire\Customers\CustomerIndex;
 use App\Livewire\Customers\CustomerShow;
@@ -48,14 +49,14 @@ use App\Livewire\Network\FiberNodeIndex;
 use App\Livewire\Network\FiberTopologyMap;
 use App\Livewire\Network\HotspotPackageIndex;
 use App\Livewire\Network\MonitoringIndex;
-use App\Livewire\Network\OutageIndex;
-use App\Livewire\Network\OutageMap;
-use App\Livewire\Network\OutageSettings;
 use App\Livewire\Network\NasIndex;
 use App\Livewire\Network\NetworkProfileGroupIndex;
 use App\Livewire\Network\OdpRouteCheck;
 use App\Livewire\Network\OltDeviceDetail;
 use App\Livewire\Network\OltDeviceIndex;
+use App\Livewire\Network\OutageIndex;
+use App\Livewire\Network\OutageMap;
+use App\Livewire\Network\OutageSettings;
 use App\Livewire\Network\PppPackageIndex;
 use App\Livewire\Network\ProvisioningProfileIndex;
 use App\Livewire\Network\RemoteConfigSettings;
@@ -68,7 +69,9 @@ use App\Livewire\Resellers\ResellerShow;
 use App\Livewire\Settings\CompanyProfileSettings;
 use App\Livewire\Settings\InstallationTermsSettings;
 use App\Livewire\Settings\PaymentGatewaySettings;
+use App\Livewire\Settings\ServiceRegions;
 use App\Livewire\Settings\ThemeSettings;
+use App\Livewire\Settings\WhatsappBotSettings;
 use App\Livewire\Settings\WorkOrderDispatchSettings;
 use App\Livewire\Staff\StaffIndex;
 use App\Livewire\Tax\ResellerTaxPolicyIndex;
@@ -214,7 +217,7 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
         Route::get('/customers/lengkapi-koordinat', CustomerCoordinateFill::class)->name('customers.coordinates');
         // v0.10.6 (revisi) — alat seragamkan alamat (parse lama → kode resmi).
         // Sebelum wildcard /customers/{customer}.
-        Route::get('/customers/seragamkan-alamat', \App\Livewire\Customers\AddressStandardization::class)->name('customers.address-standardization');
+        Route::get('/customers/seragamkan-alamat', AddressStandardization::class)->name('customers.address-standardization');
         Route::get('/customers/{customer}', CustomerShow::class)->name('customers.show');
 
         Route::get('/reseller-package-pricing', PackagePricingIndex::class)->name('reseller-package-pricing.index');
@@ -397,6 +400,9 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
     // v0.26.2 — "Komunikasi > Konfig WA Gateway", settings timing
     // dispatch/reminder Work Order per tenant.
     Route::get('/settings/work-order-dispatch', WorkOrderDispatchSettings::class)->name('settings.work-order-dispatch');
+    // v0.29.3 — Bot WhatsApp Pelanggan (saklar ON/OFF, daftar nomor izin, jeda
+    // CS, batas harian). Gate work_orders.manage (sama cluster "Komunikasi").
+    Route::get('/settings/whatsapp-bot', WhatsappBotSettings::class)->name('settings.whatsapp-bot');
     // v0.19.1 — Pengaturan Perusahaan (profil per tenant + logo privat) &
     // editor Syarat & Ketentuan Pemasangan (versi insert-only).
     Route::get('/settings/company-profile', CompanyProfileSettings::class)->name('settings.company-profile');
@@ -419,7 +425,7 @@ Route::middleware(['auth', 'admin.panel', 'password.changed'])->name('web.')->gr
     Route::get('/outage/{code}', OutageIndex::class)->name('outage.show');
     Route::get('/settings/outage', OutageSettings::class)->name('settings.outage');
     // v0.10.6 — master Wilayah Layanan.
-    Route::get('/settings/service-regions', \App\Livewire\Settings\ServiceRegions::class)->name('settings.service-regions');
+    Route::get('/settings/service-regions', ServiceRegions::class)->name('settings.service-regions');
 });
 
 // v0.9.2 — Referrer self-service portal, deliberately its own route group

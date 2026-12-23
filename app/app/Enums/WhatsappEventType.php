@@ -268,6 +268,49 @@ enum WhatsappEventType: string
      */
     case OutageCustomerInquiryClosed = 'outage_customer_inquiry_closed';
 
+    /**
+     * v0.29.3 — bot menu WhatsApp pelanggan + ganti SSID/password WiFi mandiri.
+     * SEMUA teks bot = template yang bisa diedit admin di halaman Template WA
+     * Gateway (grup "Bot Pelanggan"). Izin Agung eksplisit menambah event type
+     * baru untuk alur ini (sesedikit mungkin, satu per LAYAR editable; bagian
+     * dinamis — daftar tagihan/modem, aturan validasi — lewat variabel, bukan
+     * template per-permutasi). Semua membawa {salam}/{nama}/{perusahaan}.
+     *
+     * Balasan bot dikirim lewat WhatsappGatewayService::buildAndQueueForRecipient()
+     * (jalur balasan SOLICITED, sama seperti TechnicianFeaturePending/
+     * UnrecognizedMessageFallback) — BUKAN CustomerAutoSendGate broadcast
+     * (yang akan diblok saklar customer_auto_notify_enabled OFF). Keamanan
+     * ganti ke daftar izin bot (WhatsappBotSetting::allows) + opt-out + sesi
+     * Connected, dicek WhatsappBotService sebelum tiap kirim.
+     */
+    case BotMenuCustomer = 'bot_menu_customer';
+    case BotMenuNew = 'bot_menu_new';
+    case BotInvalidChoice = 'bot_invalid_choice';
+    case BotCsHandoff = 'bot_cs_handoff';
+    case BotPaymentBill = 'bot_payment_bill';
+    case BotPaymentNoBill = 'bot_payment_no_bill';
+    case BotPaymentProofReceived = 'bot_payment_proof_received';
+    case BotWifiNoModem = 'bot_wifi_no_modem';
+    case BotWifiChooseModem = 'bot_wifi_choose_modem';
+    case BotWifiChooseBand = 'bot_wifi_choose_band';
+    case BotWifiAskSsid = 'bot_wifi_ask_ssid';
+    case BotWifiAskPassword = 'bot_wifi_ask_password';
+    case BotWifiInvalidValue = 'bot_wifi_invalid_value';
+    case BotWifiConfirm = 'bot_wifi_confirm';
+    case BotWifiProcessing = 'bot_wifi_processing';
+    case BotWifiSuccess = 'bot_wifi_success';
+    case BotWifiFailed = 'bot_wifi_failed';
+    case BotWifiOffline = 'bot_wifi_offline';
+    case BotWifiDailyLimit = 'bot_wifi_daily_limit';
+    case BotOutageDown = 'bot_outage_down';
+    case BotOutageOnline = 'bot_outage_online';
+    case BotNewInfoPackage = 'bot_new_info_package';
+    case BotNewSubscriberAsk = 'bot_new_subscriber_ask';
+    // v0.29.3 (2.5) — ringkasan ke GRUP teknisi saat ganti WiFi bot GAGAL
+    // diterapkan otomatis (diteruskan via route outage_group_alert). Password
+    // TIDAK ditulis di grup — hanya "lihat di BOSS" + link Detail CPE.
+    case BotWifiManualHandoff = 'bot_wifi_manual_handoff';
+
     public function label(): string
     {
         return match ($this) {
@@ -295,6 +338,30 @@ enum WhatsappEventType: string
             self::OutageCustomerInquiryAck => 'Gangguan — Konfirmasi jawaban',
             self::OutageCustomerInquiryFollowup => 'Gangguan — Tanya ulang (modem dinyalakan?)',
             self::OutageCustomerInquiryClosed => 'Gangguan — Koneksi normal kembali',
+            self::BotMenuCustomer => 'Bot — Menu Pelanggan',
+            self::BotMenuNew => 'Bot — Menu Nomor Baru',
+            self::BotInvalidChoice => 'Bot — Pilihan Tidak Dikenali',
+            self::BotCsHandoff => 'Bot — Diserahkan ke CS',
+            self::BotPaymentBill => 'Bot — Tagihan Belum Lunas',
+            self::BotPaymentNoBill => 'Bot — Tidak Ada Tagihan',
+            self::BotPaymentProofReceived => 'Bot — Bukti Pembayaran Diterima',
+            self::BotWifiNoModem => 'Bot — WiFi: Modem Belum Terhubung',
+            self::BotWifiChooseModem => 'Bot — WiFi: Pilih Modem',
+            self::BotWifiChooseBand => 'Bot — WiFi: Pilih Band (2.4/5/Keduanya)',
+            self::BotWifiAskSsid => 'Bot — WiFi: Minta Nama (SSID) Baru',
+            self::BotWifiAskPassword => 'Bot — WiFi: Minta Password Baru',
+            self::BotWifiInvalidValue => 'Bot — WiFi: Nilai Tidak Valid',
+            self::BotWifiConfirm => 'Bot — WiFi: Konfirmasi Terapkan',
+            self::BotWifiProcessing => 'Bot — WiFi: Sedang Diproses',
+            self::BotWifiSuccess => 'Bot — WiFi: Berhasil',
+            self::BotWifiFailed => 'Bot — WiFi: Gagal',
+            self::BotWifiOffline => 'Bot — WiFi: Modem Offline',
+            self::BotWifiDailyLimit => 'Bot — WiFi: Batas Harian',
+            self::BotOutageDown => 'Bot — Internet Mati (Tiket Gangguan)',
+            self::BotOutageOnline => 'Bot — Modem Terpantau Online',
+            self::BotNewInfoPackage => 'Bot — Info Paket & Pemasangan Baru',
+            self::BotNewSubscriberAsk => 'Bot — Nomor Baru: Minta Data Pelanggan',
+            self::BotWifiManualHandoff => 'Bot — WiFi: Handoff Manual ke Teknisi',
         };
     }
 
@@ -312,8 +379,46 @@ enum WhatsappEventType: string
             self::OutageCustomerInquiryAck,
             self::OutageCustomerInquiryFollowup,
             self::OutageCustomerInquiryClosed => 'Gangguan',
+            self::BotMenuCustomer,
+            self::BotMenuNew,
+            self::BotInvalidChoice,
+            self::BotCsHandoff,
+            self::BotPaymentBill,
+            self::BotPaymentNoBill,
+            self::BotPaymentProofReceived,
+            self::BotWifiNoModem,
+            self::BotWifiChooseModem,
+            self::BotWifiChooseBand,
+            self::BotWifiAskSsid,
+            self::BotWifiAskPassword,
+            self::BotWifiInvalidValue,
+            self::BotWifiConfirm,
+            self::BotWifiProcessing,
+            self::BotWifiSuccess,
+            self::BotWifiFailed,
+            self::BotWifiOffline,
+            self::BotWifiDailyLimit,
+            self::BotOutageDown,
+            self::BotOutageOnline,
+            self::BotNewInfoPackage,
+            self::BotNewSubscriberAsk,
+            self::BotWifiManualHandoff => 'Bot Pelanggan',
             default => 'Umum',
         };
+    }
+
+    /**
+     * v0.29.3 — event type bot WhatsApp pelanggan (grup "Bot Pelanggan").
+     * Dipakai seeder + WhatsappBotService untuk memastikan template lengkap.
+     *
+     * @return list<self>
+     */
+    public static function botEvents(): array
+    {
+        return array_values(array_filter(
+            self::cases(),
+            static fn (self $e) => $e->templateGroup() === 'Bot Pelanggan',
+        ));
     }
 
     /**
@@ -332,6 +437,23 @@ enum WhatsappEventType: string
             self::OutageCustomerInquiryAck => ['{customer_name}', '{jawaban}', '{tindak_lanjut}', '{company_name}', '{cs_number}'],
             self::OutageCustomerInquiryFollowup => ['{customer_name}', '{company_name}'],
             self::OutageCustomerInquiryClosed => ['{customer_name}', '{company_name}', '{cs_number}'],
+            self::BotMenuCustomer => ['{salam}', '{nama}', '{perusahaan}'],
+            self::BotMenuNew, self::BotNewInfoPackage, self::BotNewSubscriberAsk => ['{salam}', '{perusahaan}'],
+            self::BotInvalidChoice => ['{salam}', '{nama}', '{petunjuk}'],
+            self::BotCsHandoff => ['{salam}', '{nama}', '{perusahaan}', '{catatan}'],
+            self::BotPaymentBill => ['{nama}', '{daftar_tagihan}', '{perusahaan}'],
+            self::BotPaymentNoBill, self::BotPaymentProofReceived,
+            self::BotWifiNoModem, self::BotWifiOffline,
+            self::BotWifiProcessing, self::BotWifiFailed,
+            self::BotWifiAskSsid, self::BotWifiAskPassword, self::BotWifiChooseBand => ['{nama}', '{perusahaan}'],
+            self::BotWifiDailyLimit => ['{nama}', '{jenis}', '{batas}', '{perusahaan}'],
+            self::BotWifiManualHandoff => ['{jenis}', '{band}', '{nama}', '{cid}', '{sn}', '{mac}', '{nilai_baru}', '{alasan}', '{link}'],
+            self::BotWifiChooseModem => ['{nama}', '{daftar_modem}'],
+            self::BotWifiInvalidValue => ['{nama}', '{aturan}'],
+            self::BotWifiConfirm => ['{nama}', '{ringkasan}'],
+            self::BotWifiSuccess => ['{nama}', '{hasil}', '{perusahaan}'],
+            self::BotOutageDown => ['{nama}', '{kode}', '{keterangan}', '{perusahaan}'],
+            self::BotOutageOnline => ['{nama}', '{saran}', '{perusahaan}'],
             default => [],
         };
     }

@@ -52,6 +52,26 @@ class CpeDeviceActionControllerTest extends TestCase
         ]);
     }
 
+    /**
+     * v0.29.3 — changeWifi menolak modem offline di depan + membaca tree WLAN.
+     * Fake ini: CR probe + setParameterValues balas HTTP 200 (online/diterapkan)
+     * dan /devices mengembalikan tree berisi WLANConfiguration 1 & 4.
+     */
+    private function fakeGenieAcsOnlineWithWlan(): void
+    {
+        Http::fake([
+            'genieacs-nbi:7557/devices/*/tasks*' => Http::response(['_id' => 'genieacs-task-1'], 200),
+            'genieacs-nbi:7557/devices*' => Http::response([[
+                '_id' => 'F86CE1-F663NV3a-ZICG296C2E7B',
+                '_deviceId' => ['_OUI' => 'F86CE1', '_ProductClass' => 'F663NV3a', '_SerialNumber' => 'ZICG296C2E7B'],
+                'InternetGatewayDevice' => ['LANDevice' => ['1' => ['WLANConfiguration' => [
+                    '1' => ['SSID' => ['_value' => 'Lama1']],
+                    '4' => ['SSID' => ['_value' => 'Lama4']],
+                ]]]],
+            ]], 200),
+        ]);
+    }
+
     public function test_reboot_returns_the_envelope_and_creates_a_delivered_log(): void
     {
         $this->fakeGenieAcsEnqueue();
@@ -105,7 +125,7 @@ class CpeDeviceActionControllerTest extends TestCase
 
     public function test_wifi_submits_and_logs_delivered(): void
     {
-        $this->fakeGenieAcsEnqueue();
+        $this->fakeGenieAcsOnlineWithWlan();
         $tenant = Tenant::factory()->create();
         $device = CpeDevice::factory()->create(['tenant_id' => $tenant->id, 'genieacs_device_id' => 'F86CE1-F663NV3a-ZICG296C2E7B']);
 
@@ -113,7 +133,8 @@ class CpeDeviceActionControllerTest extends TestCase
             ->postJson("/api/internal/cpe-devices/{$device->id}/wifi", ['ssid' => 'RumahBaru'])
             ->assertOk();
 
-        $this->assertStringContainsString('terkirim', $response->json('message'));
+        // v0.29.3 — modem online + CR 200 → "diterapkan" (bukan sekadar "terkirim").
+        $this->assertStringContainsString('diterapkan', $response->json('message'));
         $this->assertDatabaseHas('cpe_action_logs', ['cpe_device_id' => $device->id, 'status' => 'delivered']);
     }
 
@@ -125,7 +146,7 @@ class CpeDeviceActionControllerTest extends TestCase
      */
     public function test_wifi_with_ssid_index_targets_that_wlan_configuration_instance(): void
     {
-        $this->fakeGenieAcsEnqueue();
+        $this->fakeGenieAcsOnlineWithWlan();
         $tenant = Tenant::factory()->create();
         $device = CpeDevice::factory()->create(['tenant_id' => $tenant->id, 'genieacs_device_id' => 'F86CE1-F663NV3a-ZICG296C2E7B']);
 
@@ -138,10 +159,16 @@ class CpeDeviceActionControllerTest extends TestCase
             'status' => 'delivered',
         ]);
         $log = CpeActionLog::where('cpe_device_id', $device->id)->firstOrFail();
-        $this->assertSame(4, $log->parameters['ssid_index']);
+        // v0.29.3 — ssid_indexes (jamak, dukung band); ssid_index tunggal → [4].
+        $this->assertSame([4], $log->parameters['ssid_indexes']);
 
         Http::assertSent(function ($request) {
             if (! str_contains($request->url(), '/tasks')) {
+                return true;
+            }
+            // v0.29.3 — ada juga task CR probe (getParameterValues) ke /tasks;
+            // hanya periksa payload setParameterValues.
+            if (($request['name'] ?? null) !== 'setParameterValues') {
                 return true;
             }
 

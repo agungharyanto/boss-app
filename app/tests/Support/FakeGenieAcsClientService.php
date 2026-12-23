@@ -35,6 +35,15 @@ class FakeGenieAcsClientService extends GenieAcsClientService
     /** @var array<string, array<string, mixed>> device_id => tree (findDeviceById) */
     public array $devices = [];
 
+    /** @var array<string, string> device_id => _lastInform ISO8601 (kesegaran gerbang changeWifi) */
+    public array $lastInform = [];
+
+    /** Bila true, task dari sendTask ditandai masih "pending" (getTasks mengembalikannya). */
+    public bool $keepTasksPending = false;
+
+    /** @var array<int, string> task_id yang masih pending (getTasks) */
+    public array $pendingTaskIds = [];
+
     private int $taskSeq = 0;
 
     public function __construct()
@@ -44,7 +53,15 @@ class FakeGenieAcsClientService extends GenieAcsClientService
 
     public function findDeviceById(string $id): ?array
     {
-        return $this->devices[$id] ?? null;
+        $tree = $this->devices[$id] ?? null;
+        if ($tree === null) {
+            return null;
+        }
+        if (! array_key_exists('_lastInform', $tree) && isset($this->lastInform[$id])) {
+            $tree['_lastInform'] = $this->lastInform[$id];
+        }
+
+        return $tree;
     }
 
     public function sendTask(string $deviceId, array $taskPayload, bool $connectionRequest = true): array
@@ -53,8 +70,21 @@ class FakeGenieAcsClientService extends GenieAcsClientService
         $taskId = 'task-'.$this->taskSeq;
         $this->sentTasks[] = ['device_id' => $deviceId, 'payload' => $taskPayload];
         $status = $this->sendTaskHttp[$deviceId] ?? 202;
+        if ($this->keepTasksPending) {
+            $this->pendingTaskIds[] = $taskId;
+        }
 
         return ['task_id' => $taskId, 'connection_request_ok' => $status === 200, 'http_status' => $status];
+    }
+
+    public function getTasks(array $query, array $projection = [], int $limit = 200, int $skip = 0): array
+    {
+        $id = $query['_id'] ?? null;
+        if ($id === null) {
+            return [];
+        }
+
+        return in_array($id, $this->pendingTaskIds, true) ? [['_id' => $id]] : [];
     }
 
     public function deleteTask(string $taskId): void

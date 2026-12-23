@@ -223,6 +223,31 @@ class OutageTicketThreadingTest extends TestCase
         $this->assertSame(OutageIncident::TICKET_IN_PROGRESS, $incident->refresh()->ticket_status);
     }
 
+    public function test_customer_scope_ticket_message_does_not_double_name(): void
+    {
+        // Perbaikan Temuan E — scope Customer: label() SUDAH = nama pelanggan
+        // (scope_label); jangan tulis lagi lewat $customerName (dulu dobel).
+        $incident = OutageIncident::create([
+            'tenant_id' => $this->tenant->id,
+            'code' => 'G0301',
+            'scope_type' => 'customer',
+            'scope_key' => 'G0301',
+            'scope_label' => 'Agung Haryanto',
+            'status' => 'open',
+            'verified' => true,
+            'opened_at' => now(),
+            'affected_count' => 1,
+        ]);
+
+        $sent = [];
+        $gateway = $this->capturingGateway($sent);
+        $this->ticketService($gateway)->open($incident, 'pelanggan lapor internet mati via bot WhatsApp', 'Agung Haryanto');
+
+        $this->assertNotEmpty($sent);
+        $this->assertSame(1, substr_count($sent[0], 'Agung Haryanto'), 'Nama pelanggan tidak boleh tampil dobel.');
+        $this->assertStringContainsString('🎫 Tiket G0301 · Agung Haryanto', $sent[0]);
+    }
+
     public function test_k5_no_code_no_reply_multiple_open_asks_for_code(): void
     {
         foreach (['G0205', 'G0206'] as $code) {

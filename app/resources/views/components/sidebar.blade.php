@@ -179,7 +179,7 @@
         [
             'id' => 'komunikasi',
             'label' => __('Komunikasi'),
-            'active' => request()->routeIs('web.whatsapp-gateway.*') || request()->routeIs('web.settings.work-order-dispatch'),
+            'active' => request()->routeIs('web.whatsapp-gateway.*') || request()->routeIs('web.settings.work-order-dispatch') || request()->routeIs('web.settings.whatsapp-bot'),
             'links' => array_filter([
                 auth()->user()->can('viewAny', \App\Models\WhatsappSession::class)
                     ? ['route' => 'web.whatsapp-gateway.index', 'label' => __('WhatsApp Gateway')]
@@ -188,6 +188,10 @@
                 // ada), tidak ada permission baru dibuat untuk halaman ini.
                 auth()->user()->can('work_orders.manage')
                     ? ['route' => 'web.settings.work-order-dispatch', 'label' => __('Konfig WA Gateway')]
+                    : null,
+                // v0.29.3 — Bot WhatsApp Pelanggan (gate sama: work_orders.manage).
+                auth()->user()->can('work_orders.manage')
+                    ? ['route' => 'web.settings.whatsapp-bot', 'label' => __('Bot WhatsApp Pelanggan')]
                     : null,
             ]),
         ],

@@ -27,6 +27,24 @@ class CpeDeviceActionApiTest extends TestCase
         ]);
     }
 
+    /**
+     * v0.29.3 — changeWifi (admin WiFi via API v1) menolak modem offline di
+     * depan + membaca tree WLAN. CR probe + set balas 200; /devices beri tree.
+     */
+    private function fakeGenieAcsOnlineWithWlan(): void
+    {
+        Http::fake([
+            'genieacs-nbi:7557/devices/*/tasks*' => Http::response(['_id' => 'genieacs-task-api-1'], 200),
+            'genieacs-nbi:7557/devices*' => Http::response([[
+                '_id' => 'F86CE1-F663NV3a-ZICG296C2E7B',
+                '_deviceId' => ['_OUI' => 'F86CE1', '_ProductClass' => 'F663NV3a', '_SerialNumber' => 'ZICG296C2E7B'],
+                'InternetGatewayDevice' => ['LANDevice' => ['1' => ['WLANConfiguration' => [
+                    '1' => ['SSID' => ['_value' => 'Lama1']],
+                ]]]],
+            ]], 200),
+        ]);
+    }
+
     private function resellerOwner(Tenant $tenant, Reseller $reseller): User
     {
         $owner = User::factory()->create(['tenant_id' => $tenant->id]);
@@ -130,7 +148,7 @@ class CpeDeviceActionApiTest extends TestCase
 
     public function test_wifi_endpoint_accepts_ssid_only_and_delivers(): void
     {
-        $this->fakeGenieAcsEnqueue();
+        $this->fakeGenieAcsOnlineWithWlan();
         $tenant = Tenant::factory()->create();
         $reseller = Reseller::factory()->create(['tenant_id' => $tenant->id]);
         $device = CpeDevice::factory()->forReseller($reseller)->create(['genieacs_device_id' => 'F86CE1-F663NV3a-ZICG296C2E7B']);

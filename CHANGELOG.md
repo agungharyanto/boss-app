@@ -3,6 +3,78 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.29.3 — Bot Menu WA Pelanggan + Ganti WiFi Mandiri — DITUTUP 2026-12-23 (SEKALIGUS TUTUP CLUSTER v0.29.0)
+
+**SELESAI — merged `develop`→`main`, tag anotasi `v0.29.3` pada merge commit
+`main`.** Cabang topik `v0.29.3-bot-wa-wifi`. **Ditutup TANPA uji ulang live**
+karena sesi WA "direct" di-logout WhatsApp (403, masa tinjauan) 2026-12-23
+15:33 — keputusan Agung. **Regresi penuh (pengganti v0.29.4) + penutupan
+cluster v0.29.0 digabung ke penutupan ini.**
+
+**Fitur inti (rilis awal):** bot WhatsApp menu pelanggan (identifikasi nomor →
+menu) + 4 aksi mandiri — (1) konfirmasi pembayaran + foto bukti, (2) ganti nama
+WiFi, (3) ganti password WiFi, (4) lampu merah/internet mati (cek + tiket), (5)
+keluhan lain → jeda CS. Nomor keluarga per pelanggan. Pengaturan Bot WhatsApp
+(saklar/daftar izin/jeda/batas). **4 tabel aditif**: `customer_family_numbers`,
+`whatsapp_bot_sessions`, `whatsapp_bot_settings`, `cpe_wifi_manual_requests`.
+**24 template bot** (grup "Bot Pelanggan", termasuk `bot_wifi_manual_handoff`).
+
+**Isolasi data uji (OPSI 1):** modem uji `CMDCA21C01E7` (GenieACS
+`EC9B2D-H3%2D2S%20XPON-CMDCA21C01E7`) terikat ke pelanggan **id=34 "Agung
+Haryanto"** sebagai `CpeDevice` id=462; daftar izin bot HANYA `6287884374939`.
+Backup SSID/password SN ini di `/opt/boss-backups/v0.29.3-cmdca21c01e7-*`
+(terenkripsi, perm 600). Bot TETAP ON (tak berefek selama WA logout).
+
+**Perbaikan hasil uji live Agung (2026-12-23 13:37–14:40):**
+- **Akar "ganti SSID gagal <1 detik"**: `CpeActionService::changeWifi` — gerbang
+  tolak-offline dan jalur penerapan sama-sama bergantung connection request,
+  yang untuk fleet CMDC/CT-COM **selalu balas HTTP 202** (CR tak pernah 200)
+  meski modem Inform berkala ~60 dtk. **Fix (terbukti hardware):** gerbang kini
+  menilai **kesegaran `_lastInform` ≤ 15 mnt** (`services.genieacs.wifi_change_online_minutes`),
+  bukan CR sinkron; task 202 **TIDAK dihapus** — dibiarkan menunggang Inform
+  berkala berikutnya (SSID benar-benar berubah dalam ~80 dtk pada CMDCA21C01E7);
+  baca-balik SSID lewat nilai, password lewat **konfirmasi task dikonsumsi**.
+  Menu 4 ikut pakai reachability baru.
+- **Batas harian**: hitung **hanya `Delivered`** (sukses) — percobaan gagal tak
+  menghabiskan kuota; dicek di awal; teks baru `{jenis}`/`{batas}`.
+- **Pilihan tidak dikenali**: petunjuk band & konfirmasi **bernomor ke bawah**.
+- **`{perusahaan}` di bot = `legal_name`** (invoice/kuitansi tetap `brand_name`).
+- **Tiket menu 4 tak nama-dobel** (scope Customer: `label()` sudah = nama).
+- **Handoff kegagalan** (2.5): ringkasan ke **grup teknisi** (route
+  `outage_group_alert`, template editable `bot_wifi_manual_handoff`) tanpa
+  password; `cpe_wifi_manual_requests` menyimpan password baru **terenkripsi**,
+  tampil hanya untuk izin `cpe_devices.manage` di panel Detail CPE, "Tandai
+  Selesai" me-redact; retensi 7 hari (`cpe:prune-wifi-manual-requests` 03:45).
+  Pelanggan diberi tahu permintaannya **diteruskan ke teknisi**.
+
+**Insiden cache worktree 2026-12-23 12:28 (TASK A):** `wt.sh` me-mount storage
+LIVE ke container worktree → compiled `sidebar.blade.php` versi worktree
+(memanggil route `web.settings.whatsapp-bot` yang tak ada di develop) menimpa
+cache view live → 500 semua halaman ber-sidebar. Dipulihkan `view:clear`;
+**`wt.sh` diperbaiki** (storage/bootstrap-cache worktree sendiri) + aturan
+governance di CLAUDE.md (commit `cd2152a`).
+
+**Temuan uji live yang BUKAN bug (dicatat):** `{perusahaan}` "TOKEN WIFI" = nilai
+`brand_name` Pengaturan Perusahaan (bukan salah sumber); AMBIL Sahrul BERHASIL
+(G0707 in_progress); "diam" saat Agung quote "Ambil" = nomor uji = nomor bot
+sendiri → gateway buang `IsFromMe` (K3 untuk nomor teknisi lain memang membalas);
+"status 5" = HTTP 502 transien (sesi direct down saat rilis), sudah hilang.
+
+**UTANG UJI LIVE** (ditutup tanpa verifikasi karena WA logout — patch v0.29.5 bila
+bermasalah): (1) ganti SSID 2.4/5/keduanya sukses via Inform berkala, (2) ganti
+password + batas harian kalimat baru, (3) handoff kegagalan ke grup + panel
+Detail CPE, (4) menu 4 nama tiket tak dobel, (5) AMBIL/K3 dari nomor teknisi
+LAIN (bukan nomor bot), (6) menu 1 foto bukti, (7) menu 5 jeda CS, (8) sapaan
+legal_name. **Prasyarat uji ulang: pair ulang sesi WA "direct"** (QR/Kode Pairing
+di `/whatsapp-gateway`).
+
+**DATA UJI DIPERTAHANKAN sengaja** (untuk uji ulang): `CpeDevice` id=462
+(`CMDCA21C01E7`) terikat id=34. **Cara melepas kelak:** hapus `CpeDevice` 462
+(+ pulihkan SSID "Tugirun" bila berubah; password TR-069 tak bisa dipulihkan),
+set `WhatsappBotSetting::forTenant(1)` daftar izin sesuai kebutuhan.
+
+Regresi penuh + potret akhir cluster: lihat entri ROADMAP v0.29.0 CLOSED.
+
 ## v0.29.2 — Perbaikan Preset `default` GenieACS (konvergen) + Retensi Fault Non-task — DITUTUP 2026-12-21
 
 Sub-versi kedua cluster v0.29.0. **SELESAI — merged `develop`→`main`, tag anotasi

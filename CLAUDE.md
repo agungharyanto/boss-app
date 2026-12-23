@@ -11390,3 +11390,36 @@ sumber yang identik di kedua cabang, jadi versi worktree menimpa cache live. Kel
    `public/build`.
 2. **Setelah sesi worktree apa pun: jalankan `php artisan view:clear` di live (www-data)** sebagai
    langkah baku — sejajar disiplin "bersihkan file root tertinggal".
+
+## Bot WA Pelanggan + Ganti WiFi Mandiri (v0.29.3) — CR fleet & data uji
+
+**Ganti WiFi via bot/admin (`CpeActionService::changeWifi`) TIDAK bergantung Connection Request.**
+Fleet modem CMDC/CT-COM (H3-2S XPON dkk) Inform berkala ~60 dtk TAPI connection_request GenieACS
+**selalu balas HTTP 202** (CR tak pernah 200 — pola v0.7.7). Karena itu:
+- **Gerbang tolak-offline** menilai **kesegaran `_lastInform`** (modem Inform dalam ≤
+  `services.genieacs.wifi_change_online_minutes`, default 15 mnt = online), BUKAN probe CR sinkron.
+  Dulu `probeReachable` (CR) keliru mencap online modem sebagai "offline" → gagal <1 dtk (insiden uji
+  live 2026-12-23 14:36).
+- **Task `setParameterValues` yang CR-nya 202 TIDAK dihapus** — dibiarkan **menunggang Inform berkala
+  berikutnya** (≤ ±60 dtk, TERBUKTI hardware CMDCA21C01E7: SSID berubah dalam ~80 dtk). Ini KEBALIKAN
+  pola net-nol probe (yang menghapus task non-200). Jangan "perbaiki" dengan menghapus task 202 di
+  jalur changeWifi.
+- Baca-balik: SSID lewat NILAI (`verifySsidReadBack`); **password lewat KONSUMSI task** (`getTasks([_id])`
+  kosong = dieksekusi perangkat) karena nilai password tak bisa dibaca-balik dari firmware.
+- Batas harian bot hitung **hanya `CpeActionStatus::Delivered`** (sukses), bukan "punya task_id".
+- `{perusahaan}` di pesan bot ke PELANGGAN = `legal_name` dulu (invoice/kuitansi tetap `brand_name`) —
+  `WhatsappBotService::companyDisplayName()`.
+
+**Handoff kegagalan → teknisi (2.5):** bila changeWifi bot gagal, `ApplyCustomerWifiChangeJob` membuat
+`cpe_wifi_manual_requests` (password baru **terenkripsi**, `new_ssid` plaintext) + kirim ringkasan ke
+grup `outage_group_alert` (template editable `bot_wifi_manual_handoff`, **tanpa password** — "lihat di
+BOSS" + link Detail CPE). Panel Detail CPE (`network.cpe-wifi-manual-requests`) menampilkan password baru
+HANYA untuk izin `cpe_devices.manage`; "Tandai Selesai" me-redact; retensi 7 hari
+(`cpe:prune-wifi-manual-requests` 03:45). Pelanggan diberi tahu "diteruskan ke teknisi".
+
+**Data uji yang SENGAJA dipertahankan (jangan dihapus saat bersih-bersih):** modem uji
+`CMDCA21C01E7` (GenieACS `EC9B2D-H3%2D2S%20XPON-CMDCA21C01E7`) terikat ke pelanggan **id=34 "Agung
+Haryanto"** sebagai `CpeDevice` id=462; daftar izin bot tenant 1 = HANYA `6287884374939`. Dipertahankan
+untuk uji ulang bot (sesi WA "direct" perlu pair ulang dulu — di-logout WhatsApp 403, masa tinjauan).
+**Cara melepas kelak:** hapus `CpeDevice` 462 (+ pulihkan SSID instance 1&5 ke "Tugirun" bila berubah;
+password TR-069 tak bisa dipulihkan), sesuaikan `WhatsappBotSetting::forTenant(1)->allowed_numbers`.

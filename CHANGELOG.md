@@ -3,6 +3,52 @@
 Format bebas mengikuti sprint di `docs/ROADMAP.md`. Setiap versi dicatat saat
 tag dibuat (RULE BOSS-013).
 
+## v0.30.1 — Daftar Pelanggan setara MixRadius — DITUTUP 2026-12-23
+
+**SELESAI — merged `develop`→`main`, tag anotasi `v0.30.1` pada merge commit
+`main`.** Cabang topik `v0.30.1-daftar-pelanggan`. Sub-versi pertama cluster
+**v0.30.0 "UI Operasional Pengganti MixRadius" (In Progress)**. Agung menguji
+lewat browser + HP dan menyetujui merge + tag. Tanpa regresi penuh (itu
+v0.30.5); test scoped Feature/Customers + FrontendBuildTest hijau (154), Pint
+bersih.
+
+**Kolom baru Daftar Pelanggan** (urutan CID·Nama·Telepon·Paket·Owner Data·
+Status·Koneksi·Diperpanjang·Jatuh Tempo·Aksi): **Paket** dari
+`customers.ppp_package_id`; **Owner Data** dari `customers.reseller_id` (NULL =
+"Langsung"); **Diperpanjang** = `paid_at` invoice LUNAS terakhir (abaikan
+batal/belum lunas). Ketiganya + filter Owner Data **hanya untuk admin**
+(`EnsureAdminPanelAccess::userHasAccess`); Referrer murni tidak melihatnya.
+
+**Filter Owner Data** (Semua/Langsung/per-reseller, divalidasi server — id
+tenant lain → 0 baris, global scope tenant tak dilepas). **Urut kolom** (CID/
+Nama/Paket/Owner/Status/Diperpanjang/Jatuh Tempo) whitelist server, NULL selalu
+di bawah pada kedua arah (`(expr) IS NULL ASC`, portabel PG+SQLite), tie-break
+`id`, berlaku seluruh data. **Tampilan HP**: kartu + dropdown "Urutkan", target
+sentuh ≥44px, input ≥16px. **Export CSV** mengikuti filter+urutan semua halaman:
+izin baru **`customers.export`** (admin-tier, dicek server), streaming per-halaman
+tanpa N+1, UTF-8 BOM + pemisah titik koma, netralkan formula injection (sel
+diawali `= + - @` TAB/CR), **tanpa NIK/kredensial**, log (user/waktu/jumlah/
+filter tanpa kata pencarian).
+
+**BOSS-006**: logika query di `CustomerListQueryService` (satu sumber kebenaran
+query daftar + export) + `CustomerCsvExportService`; tanpa join lintas-DB.
+`CustomerPolicy::export`. Izin diseed; pembanding role membuktikan hanya
+`customers.export` bertambah (superadmin + administrator).
+
+**Diketahui / direncanakan v0.30.2:** paket `sell_price=0` → `monthly_amount=0`
+→ **invoice Rp0** tetap terbit (`InvoiceService::generateForPeriod` tanpa guard
+0) — dibereskan di v0.30.2 bersama override harga/tanggal tagih per pelanggan.
+**Index `invoices(customer_id)`** belum ada → urut Diperpanjang/Jatuh Tempo
+memakai subquery korelasi seq-scan `invoices` (92ms @698 invoice, masih <100ms;
+default 1.16ms) — **direncanakan ditambah di v0.30.2** sebelum volume invoice
+membesar.
+
+**Rilis**: branch topik di-checkout live, `npm run build` (kelas Tailwind
+arbitrary baru), `optimize:clear`+`view:clear` (www-data), `db:seed
+RolesAndPermissionsSeeder` (izin `customers.export`). Verifikasi live read-only:
+rute tak 500, 14 varian urut jalan di PostgreSQL, invarian Langsung=total=export
+(549 tenant-1), Diperpanjang terisi=172, 5 spot-check cocok invoice.
+
 ## v0.29.3 — Bot Menu WA Pelanggan + Ganti WiFi Mandiri — DITUTUP 2026-12-23 (SEKALIGUS TUTUP CLUSTER v0.29.0)
 
 **SELESAI — merged `develop`→`main`, tag anotasi `v0.29.3` pada merge commit

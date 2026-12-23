@@ -41,6 +41,16 @@ class CustomerPolicy
     }
 
     /**
+     * v0.30.1 — export CSV Daftar Pelanggan. Izin `customers.export`
+     * (admin-tier saja); TANPA carve-out reseller (Referrer/reseller tidak
+     * boleh mengekspor data pelanggan massal).
+     */
+    public function export(User $user): bool
+    {
+        return $user->can('customers.export');
+    }
+
+    /**
      * Determine whether the user can update the model, including its
      * lifecycle status.
      */

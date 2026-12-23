@@ -1,12 +1,18 @@
-<div class="p-6 max-w-6xl mx-auto">
+<div class="p-4 md:p-6 max-w-7xl mx-auto">
     <div class="flex items-center justify-between mb-6">
         <h1 class="text-2xl font-semibold text-gray-800">{{ __('Data Pelanggan') }}</h1>
 
         @unless ($referrerView)
             <div class="flex gap-2">
+                @if ($canExport)
+                    <button type="button" wire:click="export" wire:loading.attr="disabled"
+                        class="inline-flex items-center gap-1 px-4 min-h-[44px] bg-white border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50 disabled:opacity-50">
+                        <span aria-hidden="true">⬇</span> {{ __('Export CSV') }}
+                    </button>
+                @endif
                 @if ($canRegister)
-                    <a href="{{ route('web.customers.register') }}" class="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700">
-                        Registrasi Pelanggan
+                    <a href="{{ route('web.customers.register') }}" class="inline-flex items-center px-4 min-h-[44px] bg-green-600 text-white rounded-md hover:bg-green-700">
+                        {{ __('Registrasi Pelanggan') }}
                     </a>
                 @endif
             </div>
@@ -26,83 +32,165 @@
         <p class="mb-4 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">{{ $renewError }}</p>
     @endif
 
-    <div class="flex gap-3 mb-4">
+    <div class="flex flex-col md:flex-row md:flex-wrap gap-3 mb-4">
         <input
             type="text" wire:model.live.debounce.300ms="search"
             placeholder="{{ __('Cari nama, CID, atau nomor telepon...') }}"
-            class="flex-1 rounded-md border-gray-300 shadow-sm"
+            class="w-full md:flex-1 rounded-md border-gray-300 shadow-sm text-base md:text-sm min-h-[44px] md:min-h-0"
         >
-        <select wire:model.live="statusFilter" class="rounded-md border-gray-300 shadow-sm">
+        <select wire:model.live="statusFilter" class="w-full md:w-auto rounded-md border-gray-300 shadow-sm text-base md:text-sm min-h-[44px] md:min-h-0">
             <option value="">{{ __('Semua Status') }}</option>
             @foreach (\App\Enums\CustomerStatus::cases() as $status)
                 <option value="{{ $status->value }}">{{ $status->label() }}</option>
             @endforeach
         </select>
         @unless ($referrerView)
+            {{-- v0.30.1 — filter Owner Data: Semua / Langsung / tiap reseller tenant --}}
+            <select wire:model.live="ownerFilter" class="w-full md:w-auto rounded-md border-gray-300 shadow-sm text-base md:text-sm min-h-[44px] md:min-h-0">
+                <option value="">{{ __('Semua Owner Data') }}</option>
+                <option value="direct">{{ __('Langsung') }}</option>
+                @foreach ($resellerOptions as $reseller)
+                    <option value="{{ $reseller->id }}">{{ $reseller->name }}</option>
+                @endforeach
+            </select>
             {{-- v0.10.6 — filter Wilayah Layanan + "perlu dicek" --}}
-            <select wire:model.live="regionFilter" class="rounded-md border-gray-300 shadow-sm">
+            <select wire:model.live="regionFilter" class="w-full md:w-auto rounded-md border-gray-300 shadow-sm text-base md:text-sm min-h-[44px] md:min-h-0">
                 <option value="">{{ __('Semua Wilayah') }}</option>
                 @foreach ($serviceRegions as $region)
                     <option value="{{ $region->id }}">{{ $region->name }}</option>
                 @endforeach
             </select>
-            <label class="inline-flex items-center gap-2 text-sm text-gray-700">
-                <input type="checkbox" wire:model.live="needsReviewFilter" class="rounded border-gray-300">
+            <label class="inline-flex items-center gap-2 text-sm text-gray-700 min-h-[44px] md:min-h-0">
+                <input type="checkbox" wire:model.live="needsReviewFilter" class="rounded border-gray-300 w-5 h-5">
                 {{ __('Alamat perlu dicek') }}
             </label>
+
+            {{-- v0.30.1 — "Urutkan" khusus HP (tabel sortable hanya tampil md+) --}}
+            <div class="flex gap-2 md:hidden">
+                <select wire:model.live="sortColumn" class="flex-1 rounded-md border-gray-300 shadow-sm text-base min-h-[44px]">
+                    <option value="">{{ __('Urutkan: Default') }}</option>
+                    <option value="cid">{{ __('CID') }}</option>
+                    <option value="name">{{ __('Nama') }}</option>
+                    <option value="package">{{ __('Paket') }}</option>
+                    <option value="owner">{{ __('Owner Data') }}</option>
+                    <option value="status">{{ __('Status') }}</option>
+                    <option value="renewed">{{ __('Diperpanjang') }}</option>
+                    <option value="due">{{ __('Jatuh Tempo') }}</option>
+                </select>
+                @if ($sortColumn !== '')
+                    <button type="button" wire:click="toggleSortDir"
+                        class="px-4 min-h-[44px] rounded-md border border-gray-300 text-gray-700 hover:bg-gray-50"
+                        aria-label="{{ __('Balik arah urutan') }}">
+                        {{ $sortDir === 'asc' ? '▲' : '▼' }}
+                    </button>
+                @endif
+            </div>
         @endunless
     </div>
 
-    <div class="overflow-x-auto border border-gray-200 rounded-md">
+    @php
+        // v0.30.1 — helper header sortable: kembalikan [aria-sort, panah].
+        $sortMeta = function (string $col) use ($sortColumn, $sortDir) {
+            $active = $sortColumn === $col;
+
+            return [
+                $active ? ($sortDir === 'asc' ? 'ascending' : 'descending') : 'none',
+                $active ? ($sortDir === 'asc' ? '▲' : '▼') : '',
+            ];
+        };
+        $dueBadge = fn ($status) => match ($status) {
+            'paid' => 'bg-green-100 text-green-700',
+            'overdue' => 'bg-red-100 text-red-700',
+            default => 'bg-gray-100 text-gray-500',
+        };
+    @endphp
+
+    {{-- ============ TABEL (md ke atas) ============ --}}
+    <div class="hidden md:block overflow-x-auto border border-gray-200 rounded-md">
         <table class="min-w-full divide-y divide-gray-200">
             <thead class="bg-gray-50">
                 <tr>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">CID</th>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Nama</th>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Telepon</th>
-                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                    @foreach ([['cid', 'CID'], ['name', 'Nama']] as [$col, $label])
+                        @php [$as, $ar] = $sortMeta($col); @endphp
+                        <th scope="col" aria-sort="{{ $as }}" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                            <button type="button" wire:click="sortBy('{{ $col }}')" class="inline-flex items-center gap-1 hover:text-gray-700">
+                                {{ __($label) }} <span aria-hidden="true" class="text-gray-400">{{ $ar }}</span>
+                            </button>
+                        </th>
+                    @endforeach
+                    <th scope="col" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Telepon') }}</th>
                     @unless ($referrerView)
-                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Koneksi') }}</th>
+                        @php [$as, $ar] = $sortMeta('package'); @endphp
+                        <th scope="col" aria-sort="{{ $as }}" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                            <button type="button" wire:click="sortBy('package')" class="inline-flex items-center gap-1 hover:text-gray-700">
+                                {{ __('Paket') }} <span aria-hidden="true" class="text-gray-400">{{ $ar }}</span>
+                            </button>
+                        </th>
+                        @php [$as, $ar] = $sortMeta('owner'); @endphp
+                        <th scope="col" aria-sort="{{ $as }}" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                            <button type="button" wire:click="sortBy('owner')" class="inline-flex items-center gap-1 hover:text-gray-700">
+                                {{ __('Owner Data') }} <span aria-hidden="true" class="text-gray-400">{{ $ar }}</span>
+                            </button>
+                        </th>
                     @endunless
-                    <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Jatuh Tempo') }}</th>
-                    <th class="px-4 py-2"></th>
+                    @php [$as, $ar] = $sortMeta('status'); @endphp
+                    <th scope="col" aria-sort="{{ $as }}" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                        <button type="button" wire:click="sortBy('status')" class="inline-flex items-center gap-1 hover:text-gray-700">
+                            {{ __('Status') }} <span aria-hidden="true" class="text-gray-400">{{ $ar }}</span>
+                        </button>
+                    </th>
+                    @unless ($referrerView)
+                        <th scope="col" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">{{ __('Koneksi') }}</th>
+                        @php [$as, $ar] = $sortMeta('renewed'); @endphp
+                        <th scope="col" aria-sort="{{ $as }}" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                            <button type="button" wire:click="sortBy('renewed')" class="inline-flex items-center gap-1 hover:text-gray-700">
+                                {{ __('Diperpanjang') }} <span aria-hidden="true" class="text-gray-400">{{ $ar }}</span>
+                            </button>
+                        </th>
+                    @endunless
+                    @php [$as, $ar] = $sortMeta('due'); @endphp
+                    <th scope="col" aria-sort="{{ $as }}" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                        <button type="button" wire:click="sortBy('due')" class="inline-flex items-center gap-1 hover:text-gray-700">
+                            {{ __('Jatuh Tempo') }} <span aria-hidden="true" class="text-gray-400">{{ $ar }}</span>
+                        </button>
+                    </th>
+                    <th scope="col" class="px-4 py-2"></th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-gray-200">
                 @forelse ($customers as $customer)
                     @php
                         $latestInvoice = $latestInvoiceByCustomer[$customer->id] ?? null;
+                        $paidInvoice = $latestPaidByCustomer[$customer->id] ?? null;
+                        $ls = $linkStateByCustomer[$customer->id] ?? null;
                     @endphp
-                    <tr wire:key="customer-{{ $customer->id }}">
+                    <tr wire:key="customer-row-{{ $customer->id }}">
                         <td class="px-4 py-2 font-mono text-sm">{{ $customer->cid ?? '—' }}</td>
                         <td class="px-4 py-2">{{ $customer->name }}</td>
                         <td class="px-4 py-2">{{ $customer->phone_number }}</td>
+                        @unless ($referrerView)
+                            <td class="px-4 py-2 text-sm text-gray-700">{{ $customer->pppPackage?->name ?? '—' }}</td>
+                            <td class="px-4 py-2 text-sm text-gray-700">{{ $customer->reseller?->name ?? __('Langsung') }}</td>
+                        @endunless
                         <td class="px-4 py-2">
                             <span class="px-2 py-1 text-xs rounded-full bg-gray-100">{{ $customer->status->label() }}</span>
                         </td>
                         @unless ($referrerView)
                             <td class="px-4 py-2">
-                                @php
-                                    $ls = $linkStateByCustomer[$customer->id] ?? null;
-                                @endphp
                                 @if ($ls)
                                     <span class="px-2 py-1 text-xs rounded-full {{ $ls->status->badgeClasses() }}">{{ $ls->status->label() }}</span>
                                 @else
                                     <span class="text-xs text-gray-400">—</span>
                                 @endif
                             </td>
+                            <td class="px-4 py-2 whitespace-nowrap text-sm text-gray-600">
+                                {{ $paidInvoice && $paidInvoice->paid_at ? $paidInvoice->paid_at->timezone('Asia/Jakarta')->toDateString() : '—' }}
+                            </td>
                         @endunless
                         <td class="px-4 py-2 whitespace-nowrap">
                             @if ($latestInvoice)
                                 <span class="text-sm text-gray-600">{{ $latestInvoice->due_date->toDateString() }}</span>
-                                @php
-                                    $dueBadgeClass = match ($latestInvoice->status->value) {
-                                        'paid' => 'bg-green-100 text-green-700',
-                                        'overdue' => 'bg-red-100 text-red-700',
-                                        default => 'bg-gray-100 text-gray-500',
-                                    };
-                                @endphp
-                                <span class="ml-1 px-2 py-0.5 rounded-full text-xs {{ $dueBadgeClass }}">{{ $latestInvoice->status->label() }}</span>
+                                <span class="ml-1 px-2 py-0.5 rounded-full text-xs {{ $dueBadge($latestInvoice->status->value) }}">{{ $latestInvoice->status->label() }}</span>
                             @else
                                 <span class="text-sm text-gray-400">—</span>
                             @endif
@@ -122,11 +210,70 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="{{ $referrerView ? 6 : 7 }}" class="px-4 py-6 text-center text-gray-500">{{ __('Belum ada data pelanggan.') }}</td>
+                        <td colspan="{{ $referrerView ? 6 : 10 }}" class="px-4 py-6 text-center text-gray-500">{{ __('Belum ada data pelanggan.') }}</td>
                     </tr>
                 @endforelse
             </tbody>
         </table>
+    </div>
+
+    {{-- ============ KARTU (di bawah md) ============ --}}
+    <div class="md:hidden space-y-3">
+        @forelse ($customers as $customer)
+            @php
+                $latestInvoice = $latestInvoiceByCustomer[$customer->id] ?? null;
+                $paidInvoice = $latestPaidByCustomer[$customer->id] ?? null;
+                $ls = $linkStateByCustomer[$customer->id] ?? null;
+            @endphp
+            <div wire:key="customer-card-{{ $customer->id }}" class="border border-gray-200 rounded-md p-4 bg-white">
+                <div class="flex items-start justify-between gap-2">
+                    <span class="font-medium text-gray-800">{{ $customer->name }}</span>
+                    <span class="px-2 py-1 text-xs rounded-full bg-gray-100 shrink-0">{{ $customer->status->label() }}</span>
+                </div>
+                <dl class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+                    <div><dt class="text-gray-500 text-xs">{{ __('CID') }}</dt><dd class="font-mono">{{ $customer->cid ?? '—' }}</dd></div>
+                    <div><dt class="text-gray-500 text-xs">{{ __('Telepon') }}</dt><dd>{{ $customer->phone_number }}</dd></div>
+                    @unless ($referrerView)
+                        <div><dt class="text-gray-500 text-xs">{{ __('Paket') }}</dt><dd>{{ $customer->pppPackage?->name ?? '—' }}</dd></div>
+                        <div>
+                            <dt class="text-gray-500 text-xs">{{ __('Koneksi') }}</dt>
+                            <dd>
+                                @if ($ls)
+                                    <span class="px-2 py-0.5 text-xs rounded-full {{ $ls->status->badgeClasses() }}">{{ $ls->status->label() }}</span>
+                                @else — @endif
+                            </dd>
+                        </div>
+                        <div><dt class="text-gray-500 text-xs">{{ __('Diperpanjang') }}</dt><dd>{{ $paidInvoice && $paidInvoice->paid_at ? $paidInvoice->paid_at->timezone('Asia/Jakarta')->toDateString() : '—' }}</dd></div>
+                    @endunless
+                    <div>
+                        <dt class="text-gray-500 text-xs">{{ __('Jatuh Tempo') }}</dt>
+                        <dd>
+                            @if ($latestInvoice)
+                                {{ $latestInvoice->due_date->toDateString() }}
+                                <span class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] {{ $dueBadge($latestInvoice->status->value) }}">{{ $latestInvoice->status->label() }}</span>
+                            @else — @endif
+                        </dd>
+                    </div>
+                    @unless ($referrerView)
+                        <div><dt class="text-gray-500 text-xs">{{ __('Owner Data') }}</dt><dd>{{ $customer->reseller?->name ?? __('Langsung') }}</dd></div>
+                    @endunless
+                </dl>
+                <div class="mt-3 flex items-center gap-3">
+                    <button type="button" wire:click="openRenew({{ $customer->id }})"
+                        class="inline-flex items-center justify-center gap-1 min-h-[44px] px-4 text-amber-700 bg-amber-50 border border-amber-200 rounded-md flex-1">
+                        <span aria-hidden="true">⚡</span> {{ __('Perpanjang') }}
+                    </button>
+                    @unless ($referrerView)
+                        <a href="{{ route('web.customers.show', $customer) }}"
+                            class="inline-flex items-center justify-center min-h-[44px] px-4 text-primary border border-gray-200 rounded-md flex-1">
+                            {{ __('Detail') }}
+                        </a>
+                    @endunless
+                </div>
+            </div>
+        @empty
+            <div class="border border-gray-200 rounded-md p-6 text-center text-gray-500">{{ __('Belum ada data pelanggan.') }}</div>
+        @endforelse
     </div>
 
     <div class="mt-4">

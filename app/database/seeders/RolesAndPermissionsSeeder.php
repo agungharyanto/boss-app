@@ -122,7 +122,12 @@ class RolesAndPermissionsSeeder extends Seeder
             'customer_contacts.manage',
         ];
 
-        foreach ([...$viewPermissions, ...$managePermissions] as $permission) {
+        // v0.30.1 — export CSV Daftar Pelanggan: admin-tier saja.
+        $adminOnlyPermissions = [
+            'customers.export',
+        ];
+
+        foreach ([...$viewPermissions, ...$managePermissions, ...$adminOnlyPermissions] as $permission) {
             Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
         }
 
@@ -132,6 +137,7 @@ class RolesAndPermissionsSeeder extends Seeder
 
         Role::findByName('customer_service', 'web')->givePermissionTo($managePermissions);
         $this->giveToAdminTier($managePermissions);
+        $this->giveToAdminTier($adminOnlyPermissions);
     }
 
     /**

@@ -11423,3 +11423,34 @@ Haryanto"** sebagai `CpeDevice` id=462; daftar izin bot tenant 1 = HANYA `628788
 untuk uji ulang bot (sesi WA "direct" perlu pair ulang dulu — di-logout WhatsApp 403, masa tinjauan).
 **Cara melepas kelak:** hapus `CpeDevice` 462 (+ pulihkan SSID instance 1&5 ke "Tugirun" bila berubah;
 password TR-069 tak bisa dipulihkan), sesuaikan `WhatsappBotSetting::forTenant(1)->allowed_numbers`.
+
+## Daftar Pelanggan setara MixRadius (v0.30.1) — sub-versi pertama cluster v0.30.0
+
+**`App\Services\Customers\CustomerListQueryService` = SATU-SATUNYA sumber query Daftar Pelanggan** (list
+DI halaman + Export CSV memakai `build()` yang sama → filter/urutan PERSIS sama). `CustomerIndex` (Livewire)
+hanya memanggil service (BOSS-006). Jangan bangun query daftar pelanggan kedua di Livewire/Controller.
+
+- **Kolom**: Paket (`customers.ppp_package_id`), Owner Data (`customers.reseller_id`, NULL="Langsung"),
+  **Diperpanjang = `paid_at` invoice LUNAS terakhir** (`status='paid'`, abaikan batal/belum lunas — BUKAN
+  `updated_at`), Jatuh Tempo (due_date invoice terbaru). Paket/Owner Data/Diperpanjang + filter Owner Data
+  **hanya admin** (`EnsureAdminPanelAccess::userHasAccess` → semua role staff + reseller; Referrer murni tak
+  lihat). Semua batch per-halaman (tak N+1).
+- **Urut kolom**: whitelist `CustomerListQueryService::SORTABLE` (cid/name/package/owner/status/renewed/due).
+  NULL selalu di bawah KEDUA arah via `(expr) IS NULL ASC` (portabel PostgreSQL + SQLite — JANGAN `NULLS
+  LAST`), tie-break `customers.id` (pagination stabil). `renewed`/`due` pakai subquery korelasi yang
+  mencerminkan nilai tampilan, berlaku seluruh data.
+- **Filter Owner Data**: id reseller tenant lain / nilai asal → 0 baris (global scope tenant TIDAK dilepas);
+  Referrer → `applyOwner=false` (owner yang dipaksakan via payload diabaikan).
+- **Export CSV** (`CustomerCsvExportService`): izin **`customers.export`** (admin-tier: superadmin +
+  administrator; `CustomerPolicy::export`, dicek server bukan sekadar sembunyikan tombol). Streaming
+  per-halaman (`forPage` atas query terurut) tanpa N+1, UTF-8 BOM + pemisah titik koma, netralkan formula
+  injection (sel diawali `= + - @` TAB/CR → prefiks `'`), **tanpa NIK/kredensial**, log tanpa kata
+  pencarian. Sel kosong = blank (bukan "-", agar penetral tak mengubahnya jadi `'-`).
+- **Diketahui, dibereskan v0.30.2**: paket `sell_price=0` → `subscriptions.monthly_amount=0` →
+  `InvoiceService::generateForPeriod` (`:122`) tetap **terbit invoice Rp0** (tanpa guard 0). Billing rutin
+  baca `subscription.monthly_amount` (bukan harga paket); 30 subscription aktif sudah punya monthly_amount
+  BEDA dari sell_price (override nyata). Override harga/tanggal tagih per-pelanggan lewat UI = v0.30.2.
+- **Index `invoices(customer_id)` belum ada** (hanya pkey/invoice_number/(subscription_id,period)/
+  (tenant_id,status|due_date|reseller_id)) → urut Diperpanjang/Jatuh Tempo = subquery korelasi seq-scan
+  invoices ×N (92ms @698 invoice; default sort 1.16ms). **Direncanakan ditambah v0.30.2** sebelum volume
+  invoice membesar (`GenerateDueInvoices` +~500/bln).

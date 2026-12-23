@@ -12,12 +12,14 @@ use App\Models\CustomerLinkState;
 use App\Models\Invoice;
 use App\Models\PppPackage;
 use App\Models\Referrer;
+use App\Models\Reseller;
 use App\Models\ServiceRegion;
-use App\Models\ServiceRegionVillage;
 use App\Services\Commission\ReferrerActionOtpService;
 use App\Services\Commission\ReferrerOtpException;
 use App\Services\Commission\ReferrerTitipService;
 use App\Services\Commission\SubscriptionRenewalService;
+use App\Services\Customers\CustomerCsvExportService;
+use App\Services\Customers\CustomerListQueryService;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -56,6 +58,14 @@ class CustomerIndex extends Component
     public string $regionFilter = '';
 
     public bool $needsReviewFilter = false;
+
+    // v0.30.1 — filter Owner Data ('' = Semua, 'direct' = Langsung, id reseller).
+    public string $ownerFilter = '';
+
+    // v0.30.1 — pengurutan kolom (whitelist di CustomerListQueryService).
+    public string $sortColumn = '';
+
+    public string $sortDir = 'asc';
 
     public bool $showCreateForm = false;
 
@@ -130,6 +140,93 @@ class CustomerIndex extends Component
     public function updatingNeedsReviewFilter(): void
     {
         $this->resetPage();
+    }
+
+    public function updatingOwnerFilter(): void
+    {
+        $this->resetPage();
+    }
+
+    /**
+     * v0.30.1 — klik header: toggle naik/turun; kolom baru mulai dari asc.
+     * Kolom divalidasi terhadap whitelist server-side; nilai ilegal diabaikan.
+     */
+    public function sortBy(string $column): void
+    {
+        if (! in_array($column, CustomerListQueryService::SORTABLE, true)) {
+            return;
+        }
+
+        if ($this->sortColumn === $column) {
+            $this->sortDir = $this->sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->sortColumn = $column;
+            $this->sortDir = 'asc';
+        }
+
+        $this->resetPage();
+    }
+
+    /** v0.30.1 — dropdown "Urutkan" (HP): ganti kolom → validasi + mulai asc. */
+    public function updatedSortColumn(): void
+    {
+        if ($this->sortColumn !== '' && ! in_array($this->sortColumn, CustomerListQueryService::SORTABLE, true)) {
+            $this->sortColumn = '';
+        }
+        $this->sortDir = 'asc';
+        $this->resetPage();
+    }
+
+    public function toggleSortDir(): void
+    {
+        $this->sortDir = $this->sortDir === 'asc' ? 'desc' : 'asc';
+        $this->resetPage();
+    }
+
+    /**
+     * v0.30.1 — kumpulan filter aktif yang diteruskan ke Service. Owner Data
+     * HANYA untuk admin (Referrer murni tak boleh memfilter per-reseller);
+     * nilai yang dipaksakan lewat payload diabaikan via $applyOwner=false.
+     */
+    private function activeFilters(): array
+    {
+        return [
+            'search' => $this->search,
+            'status' => $this->statusFilter,
+            'region' => $this->regionFilter,
+            'needsReview' => $this->needsReviewFilter,
+            'owner' => $this->ownerFilter,
+            'sort' => $this->sortColumn,
+            'dir' => $this->sortDir,
+        ];
+    }
+
+    /**
+     * v0.30.1 — Export CSV mengikuti pencarian/filter/urutan aktif untuk
+     * SEMUA halaman. Izin `customers.export` (admin-tier) diperiksa server-side,
+     * bukan sekadar menyembunyikan tombol.
+     */
+    public function export(CustomerListQueryService $queryService, CustomerCsvExportService $exportService)
+    {
+        $this->authorize('export', Customer::class);
+
+        $tenantId = (int) auth()->user()->tenant_id;
+        $query = $queryService->build($this->activeFilters(), $tenantId, applyOwner: true);
+
+        $filename = 'daftar-pelanggan-'.now()->timezone('Asia/Jakarta')->format('Ymd-His').'.csv';
+
+        // Log filter aktif TANPA kata pencarian / isi data (hanya ada/tidaknya).
+        $logContext = [
+            'has_search' => $this->search !== '',
+            'status' => $this->statusFilter ?: null,
+            'region' => $this->regionFilter ?: null,
+            'needs_review' => $this->needsReviewFilter,
+            'owner' => $this->ownerFilter ?: null,
+            'sort' => $this->sortColumn ?: null,
+            'dir' => $this->sortColumn !== '' ? $this->sortDir : null,
+        ];
+
+        return $exportService->download($query, $filename, (int) auth()->id(), $logContext);
     }
 
     public function createCustomer(CreateCustomerAction $action): void
@@ -431,34 +528,15 @@ class CustomerIndex extends Component
         return $group->sortByDesc(fn ($ls) => $rank[$ls->status->value] ?? 0)->first();
     }
 
-    public function render()
+    public function render(CustomerListQueryService $queryService)
     {
         $referrerView = ! $this->isAdmin();
 
-        $customers = Customer::query()
-            ->when($this->search, fn ($query) => $query->where(function ($q) {
-                // whereRaw('LOWER(...) LIKE ?') instead of a plain 'like' —
-                // Postgres LIKE is case-sensitive by default, and this stays
-                // portable to sqlite (what the test suite runs on) too,
-                // unlike 'ilike' which sqlite doesn't understand.
-                $needle = '%'.mb_strtolower($this->search).'%';
-                $q->whereRaw('LOWER(name) LIKE ?', [$needle])
-                    ->orWhereRaw('LOWER(phone_number) LIKE ?', [$needle])
-                    ->orWhereRaw('LOWER(COALESCE(cid, \'\')) LIKE ?', [$needle]);
-            }))
-            ->when($this->statusFilter, fn ($query) => $query->where('status', $this->statusFilter))
-            // v0.10.6 (revisi) — filter Wilayah: kode kelurahan pemasangan masuk
-            // daftar kelurahan (kode) wilayah terpilih.
-            ->when($this->regionFilter !== '', fn ($query) => $query->whereIn(
-                'install_village_code',
-                ServiceRegionVillage::where('tenant_id', auth()->user()->tenant_id)
-                    ->where('service_region_id', (int) $this->regionFilter)
-                    ->whereNotNull('village_code')
-                    ->pluck('village_code')
-            ))
-            ->when($this->needsReviewFilter, fn ($query) => $query->where('install_address_needs_review', true))
-            ->with(['pppPackage:id,name', 'installVillage:code,name'])
-            ->latest()
+        // v0.30.1 — query dibangun di Service (BOSS-006). Owner Data hanya
+        // untuk admin; Referrer murni tak pernah memfilter per-reseller.
+        $customers = $queryService
+            ->build($this->activeFilters(), (int) auth()->user()->tenant_id, applyOwner: ! $referrerView)
+            ->with(['pppPackage:id,name', 'reseller:id,name', 'installVillage:code,name'])
             ->paginate(15);
 
         $renewCustomer = $this->renewCustomerId !== null
@@ -476,6 +554,16 @@ class CustomerIndex extends Component
             ->groupBy('customer_id')
             ->map(fn ($group) => $group->first());
 
+        // v0.30.1 — kolom "Diperpanjang": tgl bayar invoice LUNAS terakhir
+        // (by paid_at), per halaman (bukan N+1). Abaikan batal/belum lunas.
+        $latestPaidByCustomer = Invoice::query()
+            ->whereIn('customer_id', $customers->pluck('id'))
+            ->where('status', 'paid')
+            ->orderByDesc('paid_at')
+            ->get(['id', 'customer_id', 'paid_at'])
+            ->groupBy('customer_id')
+            ->map(fn ($group) => $group->first());
+
         // v0.10.1 Outage Engine — badge status koneksi per pelanggan di
         // halaman ini saja (bukan N+1). CustomerLinkState tenant-scoped
         // (BelongsToTenant). Status terburuk bila pelanggan punya >1 langganan.
@@ -488,17 +576,25 @@ class CustomerIndex extends Component
         return view('livewire.customers.customer-index', [
             'customers' => $customers,
             'latestInvoiceByCustomer' => $latestInvoiceByCustomer,
+            'latestPaidByCustomer' => $latestPaidByCustomer,
             'linkStateByCustomer' => $linkStateByCustomer,
             'referrerView' => $referrerView,
             'canCreate' => ! $referrerView && auth()->user()->can('create', Customer::class),
             'canRegister' => ! $referrerView && auth()->user()->can('register-customer'),
+            'canExport' => ! $referrerView && auth()->user()->can('export', Customer::class),
             'packages' => PppPackage::query()->where('is_active', true)->orderBy('name')->get(['id', 'name']),
             'renewCustomer' => $renewCustomer,
             'actingReferrer' => $this->actingReferrer(),
+            'sortColumn' => $this->sortColumn,
+            'sortDir' => $this->sortDir,
             // v0.10.6 — opsi filter Wilayah (hanya view admin).
             'serviceRegions' => $referrerView
                 ? collect()
                 : ServiceRegion::where('tenant_id', auth()->user()->tenant_id)->orderBy('name')->get(['id', 'name']),
+            // v0.30.1 — opsi filter Owner Data (hanya view admin).
+            'resellerOptions' => $referrerView
+                ? collect()
+                : Reseller::where('tenant_id', auth()->user()->tenant_id)->orderBy('name')->get(['id', 'name']),
         ])->layout($referrerView ? 'layouts.referrer-portal' : 'layouts.app');
     }
 }

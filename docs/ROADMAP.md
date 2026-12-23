@@ -3116,3 +3116,63 @@ akibat v0.23, ditangani di sprint terpisah.
   gagal (juga di `develop`): `whatsapp_message_logs` tidak mencatat `event_type=unrecognized_message_fallback`
   saat pesan masuk tak match apa pun (jalur fallback generik sesi "direct", v0.13.3). Perlu investigasi
   terpisah apakah regresi perilaku fallback inbound atau test yang perlu disesuaikan — bukan scope v0.23.
+
+## Backlog (sinkron dari catatan perencanaan 2026-12-23) — belum ada nomor versi
+
+Hasil pencocokan daftar keinginan Agung (catatan perencanaan) dengan kode di `develop` (audit read-only
+2026-12-23). HANYA butir berstatus SEBAGIAN/BELUM yang belum tercatat di tempat lain di ROADMAP ini yang
+didaftarkan di bawah. Butir yang SUDAH tercatat tidak diulang: Client Area pelanggan (v0.11.0), polish form
+publik teknisi (Backlog Sprint UI), QR Modem/ODP + cetak label + Gudang (Backlog tersendiri), penamaan ONU
+"Nama - CID" (cluster v0.23), biaya Prorata/Promo/Diskon/Fee Seller/audit biaya/status perangkat per unit/
+backfill MixRadius + sewa di Perpanjang (Backlog v0.27.x di baris v0.27.0). Belum ada decision-gate untuk
+butir mana pun di sini — jangan mulai implementasi tanpa instruksi eksplisit + penomoran versi saat dipilih.
+
+- **Daftar Pelanggan — kolom tambahan (Diperpanjang, Owner Data, Paket Langganan) + filter Owner Data.**
+  SEBAGIAN: `customer-index.blade.php` saat ini punya CID/Nama/Telepon/Status/Koneksi/Jatuh Tempo; kolom
+  "Diperpanjang" (tanggal perpanjang terakhir), "Owner Data" (reseller pemilik), dan "Paket Langganan"
+  (sebagai kolom, bukan hanya di modal Perpanjang) belum ada, begitu pula filter per-Owner Data. Kecil-sedang.
+- **Hak akses granular ala MixRadius — role Manager/Reseller-Operator + UI kelola izin.** BELUM: role yang
+  ada hanya `superadmin`/`administrator`/`noc`/`customer_service`/`teknisi`/`billing`/`finance`/`sales_*`
+  (tidak ada `manager`/`reseller_operator`); tidak ada UI kelola role/permission (tanpa Filament, tanpa
+  `RoleController`/`PermissionController`) — toggle per-izin, sembunyikan menu per-izin dari UI, dan filter
+  Owner Data belum ada. Menyentuh RBAC inti (hati-hati, BOSS-005). Sedang-besar. Beririsan dengan v0.19.0
+  (Feature Toggle) tapi berbeda (ini manajemen role/izin, bukan on/off modul).
+- **Perangkat CPE — status per-port LAN (parity SmartOLT).** SEBAGIAN: Detail CPE sudah punya sinyal live
+  (RX/TX), status online/offline TR-069, daftar WAN (`wanConnections`), SSID/WiFi, Client Terhubung
+  (`Hosts.Host`), riwayat RX Power & Dialup. Yang belum: tampilan status per-port fisik LAN/ethernet ala
+  SmartOLT. Kecil.
+- **Form Tambah Pelanggan — input kredensial PPPoE manual + override tagihan + tautan Client Area.**
+  SEBAGIAN: form registrasi sudah punya CID, paket, skema komisi, biaya instalasi/perangkat (v0.27),
+  koordinat, S&K. Yang belum: input username/password PPPoE manual di form (sekarang username diturunkan
+  `{cid}@ppp.bajastu.id` saat aktivasi, pelanggan migrasi pakai nomor telepon), override nominal tagihan
+  per-pelanggan saat daftar, dan tautan ke Client Area/portal pelanggan (butuh v0.11.0 dulu). Sedang.
+- **Modul Token/Hotspot (Agent) — penerbitan voucher/user + penjualan.** SEBAGIAN: "Profil Hotspot"
+  (`hotspot_packages`, template paket) + pemisahan `usage_type` IP Pool (ppp/hotspot/general) sudah ada,
+  dan cetak template voucher ada di Backlog v0.21.0; yang BELUM: penerbitan voucher/user Hotspot aktual
+  (model `HotspotUser`/kode voucher, generate batch), konsep "Agent" penjual token, dan alur jual/pakai
+  token end-to-end di RADIUS+UI. Besar. Nama "Agent" memang sengaja dikosongkan sejak rename v0.9.1.
+- **Auto-provisioning VLAN/koneksi via UI fleet-wide (tanpa hardcode).** SEBAGIAN: `RemoteWanConfig`
+  (`/remote-config`, provision `default-wan`/preset `boss-auto-wan`) + `ProvisioningProfile` (ZTP v0.23)
+  sudah ada, TAPI auto-WAN `enabled` masih scoped ke 1 SN modem uji (`CMDCA21C01E7`) dan belum ada fallback
+  pasif berbasis profil untuk fleet (butuh SN allowlist + argumen preset pindah dari singleton ke profil —
+  lihat catatan v0.23.8.7). Tujuan: admin atur VLAN/koneksi yang boleh auto-provisioning dari UI untuk
+  banyak NAS, tanpa nilai Bajastu ter-hardcode. Sedang.
+- **Perubahan generate script Mikrotik — menunggu rincian Agung.** Placeholder: `MikrotikScriptGenerator`
+  (VPN/RADIUS/WAN) dan RouterOS live-push (`customer_ip_pools`/`NetworkProfileGroup`, v0.14.x) sudah ada;
+  perubahan spesifik yang diinginkan belum dirinci. Tidak bisa diukur sampai detail diberikan.
+- **Firewall FORWARD router-side — accept `172.28.0.224/27` sebelum drop `connection-state=invalid`.**
+  SEBAGIAN/open: sisi kontainer (iptables WireGuard node, MASQUERADE/FORWARD ke blok infra) sudah
+  digeneralisasi (v0.8.4); sisi ROUTER Mikrotik, rule eksplisit accept blok infra sebelum rule drop-invalid
+  dilaporkan masih open di CLAUDE.md (Agung sempat menonaktifkan seluruh FORWARD chain untuk membuktikan,
+  lalu mengaktifkan lagi apa adanya). Butuh akses router + keputusan Agung; tidak diverifikasi di audit ini
+  (dilarang login router). Kecil-sedang.
+- **WA Gateway sebagai produk jual mandiri (multi-klien).** BELUM: gateway Go/whatsmeow saat ini internal
+  (multi-sesi per reseller untuk BOSS App sendiri), bukan produk yang dijual terpisah ke klien luar dengan
+  billing/isolasi/panel sendiri. Besar; beririsan dengan v0.25.0 (arsitektur multi-tenant SaaS) — perlu
+  keputusan strategis dulu.
+- **STOP/BERHENTI via WA → opt-out otomatis + rate limit kirim per reseller.** SEBAGIAN: opt-out pelanggan
+  (`customers.auto_notify_opt_out`, v0.28.1), ramp-up plafon kirim otomatis, cooldown lintas jalur, dan
+  rate limit per-TENANT (`customer_auto_send_daily_cap`, cluster v0.28) sudah ada. Yang BELUM: handler kata
+  kunci inbound "STOP"/"BERHENTI" di `WhatsappIncomingMessageService` yang otomatis men-set opt-out
+  (sekarang opt-out hanya lewat field/UI admin), dan rate limit kirim per-RESELLER (hanya per-tenant/global
+  sekarang — lihat deferred "rate limit setting per-reseller"). Kecil-sedang.

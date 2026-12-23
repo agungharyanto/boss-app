@@ -9,6 +9,7 @@ use App\Console\Commands\OutageEvaluate;
 use App\Console\Commands\OutageGroupConversation;
 use App\Console\Commands\OutagePrune;
 use App\Console\Commands\OutageVlan9Sweep;
+use App\Console\Commands\PruneCpeWifiManualRequests;
 use App\Console\Commands\PruneCustomerAutoSendDecisions;
 use App\Console\Commands\PruneWhatsappBotSessions;
 use App\Console\Commands\ReconcileCpeDevices;
@@ -202,3 +203,7 @@ Schedule::command(GenieAcsPruneTasks::class, ['--older-than-days=7', '--execute'
 // (jeda sudah lewat). 03:40 WIB, jam sepi.
 Schedule::command(PruneWhatsappBotSessions::class)
     ->dailyAt('03:40')->withoutOverlapping()->onOneServer();
+// v0.29.3 (2.5) — redaksi password baru pada permintaan ganti WiFi manual > 7
+// hari (jejak audit tetap). 03:45 WIB.
+Schedule::command(PruneCpeWifiManualRequests::class)
+    ->dailyAt('03:45')->withoutOverlapping()->onOneServer();

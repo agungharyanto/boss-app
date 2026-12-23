@@ -69,13 +69,21 @@ class OutageTicketService
             return;
         }
 
-        $who = $customerName !== null && $customerName !== '' ? $customerName : $this->location->label($incident);
+        $label = $this->location->label($incident);
         $link = OutageLink::detail($incident->code);
 
         // @mention teknisi tertugas yang ADALAH peserta grup; sisanya nama saja.
         [$mentionLine, $mentionPhones] = $this->mentionAssignees($incident, $group, $assignees);
 
-        $msg = "🎫 Tiket {$incident->code} · {$this->location->label($incident)} · {$who} — {$reason}.";
+        // v0.29.3 (perbaikan E) — untuk insiden scope Customer, label() SUDAH =
+        // nama pelanggan (scope_label); jangan tulis lagi lewat $customerName
+        // (dulu jadi "· Agung · Agung"). Hanya tambahkan pelapor bila berbeda
+        // dari label (mis. scope vlan/odp yang label-nya lokasi, bukan nama).
+        $who = $customerName !== null && $customerName !== '' && $customerName !== $label
+            ? ' · '.$customerName
+            : '';
+
+        $msg = "🎫 Tiket {$incident->code} · {$label}{$who} — {$reason}.";
         if ($mentionLine !== '') {
             $msg .= "\nTeknisi: {$mentionLine}";
         }

@@ -7,6 +7,7 @@ use App\Enums\CpeActionType;
 use App\Models\CpeActionLog;
 use App\Models\CpeDevice;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Support\Sleep;
 use InvalidArgumentException;
@@ -260,13 +261,20 @@ class CpeActionService
                 throw new RuntimeException('Device belum pernah terhubung ke GenieACS (genieacs_device_id kosong).');
             }
 
-            if ($rejectOffline && ! $this->probeReachable($device)) {
+            // Baca tree SEKALI — dipakai untuk gerbang keterjangkauan (kesegaran
+            // _lastInform) DAN instance WLAN. Fleet CMDC/CT-COM ini Inform ~60s
+            // tapi CR balas 202; gerbang lama (probe CR sinkron) keliru menolak
+            // modem yang online. Jadi: modem yang Inform dalam ambang terakhir =
+            // terjangkau, tanpa bergantung CR.
+            $tree = $this->genieAcsClient->findDeviceById($device->genieacs_device_id) ?? [];
+
+            if ($rejectOffline && ! $this->reachableFromTree($tree, $device)) {
                 $this->failLog($log, 'Modem sedang offline / tidak merespons — perubahan tidak dikirim.', $parameters);
 
                 return $log->fresh();
             }
 
-            $wlan = $this->readWlanTree($device->genieacs_device_id);
+            $wlan = $tree['InternetGatewayDevice']['LANDevice']['1']['WLANConfiguration'] ?? [];
 
             $parameterValues = [];
             $appliedIndexes = [];
@@ -320,25 +328,39 @@ class CpeActionService
                 'parameterValues' => $parameterValues,
             ]);
             $taskId = $result['task_id'];
+            $parameters['http_status'] = $result['http_status'];
 
-            if ($result['http_status'] !== 200) {
-                // Net-nol — tak terjangkau saat menerapkan; buang task.
-                if (is_string($taskId) && $taskId !== '') {
-                    $this->genieAcsClient->deleteTask($taskId);
-                }
-                $parameters['http_status'] = $result['http_status'];
-                $this->failLog($log, 'Modem tidak merespons saat menerapkan (HTTP '.$result['http_status'].') — task dibatalkan.', $parameters, $taskId);
+            if (! is_string($taskId) || $taskId === '') {
+                // Enqueue sendiri gagal menghasilkan task → tak ada yang menunggang
+                // Inform. (Bukan sekadar CR 202 — itu normal untuk fleet ini.)
+                $this->failLog($log, 'Gagal membuat task di GenieACS (tidak ada task_id).', $parameters);
 
                 return $log->fresh();
             }
 
-            // CR 200 — task dieksekusi saat itu juga.
-            $verified = true;
-            $verifyNote = null;
-            if ($readBack && $ssid !== null) {
+            // PENTING (akar insiden A): CR 202 TIDAK dianggap gagal dan task TIDAK
+            // dihapus — modem fleet ini jarang menjawab CR tapi menerapkan task
+            // pada Inform berkala berikutnya (≤ ±60 dtk, terbukti hardware). Task
+            // 200 = diterapkan seketika; 202 = menunggang Inform berikutnya.
+            if (! $readBack) {
+                // Jalur admin fire-and-forget: task ter-enqueue → "terkirim/antre"
+                // (jujur — belum tentu dieksekusi; UI menyebut demikian).
+                $log->update([
+                    'genieacs_task_id' => $taskId,
+                    'status' => CpeActionStatus::Delivered,
+                    'parameters' => $parameters,
+                    'completed_at' => now(),
+                ]);
+
+                return $log->fresh();
+            }
+
+            // Baca-balik: SSID lewat nilai (otoritatif); password lewat
+            // task-konsumsi (nilai password tak bisa dibaca-balik dari firmware).
+            if ($ssid !== null) {
                 [$verified, $verifyNote] = $this->verifySsidReadBack($device, $appliedIndexes, $ssid, $readBackWaitSeconds);
-            } elseif ($readBack) {
-                $verifyNote = 'Password diterapkan (CR 200); nilai tidak dapat dibaca-balik dari perangkat.';
+            } else {
+                [$verified, $verifyNote] = $this->confirmTaskConsumed($device->genieacs_device_id, $taskId, $readBackWaitSeconds);
             }
 
             $parameters['verify_note'] = $verifyNote;
@@ -346,7 +368,7 @@ class CpeActionService
             $log->update([
                 'genieacs_task_id' => $taskId,
                 'status' => $verified ? CpeActionStatus::Delivered : CpeActionStatus::Failed,
-                'failed_reason' => $verified ? null : ('Perubahan tidak terkonfirmasi saat baca-balik: '.$verifyNote),
+                'failed_reason' => $verified ? null : ('Perubahan belum terkonfirmasi: '.$verifyNote),
                 'parameters' => $parameters,
                 'completed_at' => now(),
             ]);
@@ -375,6 +397,93 @@ class CpeActionService
         ]);
 
         return ($out[$device->genieacs_device_id]['up'] ?? false) === true;
+    }
+
+    /**
+     * v0.29.3 (perbaikan A) — keterjangkauan modem untuk perubahan/aksi: nilai
+     * dari kesegaran `_lastInform` (jalur utama), bukan connection request.
+     * Fleet CMDC/CT-COM Inform berkala ~60 dtk tapi CR-nya balas 202 — modem
+     * yang baru Inform dalam ambang terakhir ADALAH online walau CR tak jawab.
+     * Membaca tree-nya sendiri; dipakai WhatsappBotService (menu 4) dan caller
+     * lain yang belum punya tree di tangan.
+     */
+    public function isReachable(CpeDevice $device): bool
+    {
+        if ($device->genieacs_device_id === null) {
+            return false;
+        }
+
+        $tree = $this->genieAcsClient->findDeviceById($device->genieacs_device_id) ?? [];
+
+        return $this->reachableFromTree($tree, $device);
+    }
+
+    /**
+     * @param  array<string, mixed>  $tree
+     */
+    private function reachableFromTree(array $tree, CpeDevice $device): bool
+    {
+        // 1) Inform berkala segar = online (utama; CR tak andal di fleet ini).
+        if ($this->lastInformFresh($tree)) {
+            return true;
+        }
+
+        // 2) Fallback: CR probe. Kalau kebetulan 200, modem memang online
+        //    (mis. device yang CR-nya memang berfungsi / tree lastInform telat).
+        return $this->probeReachable($device);
+    }
+
+    /**
+     * @param  array<string, mixed>  $tree
+     */
+    private function lastInformFresh(array $tree): bool
+    {
+        $raw = $tree['_lastInform'] ?? null;
+        if (! is_string($raw) || $raw === '') {
+            return false;
+        }
+
+        try {
+            $ts = CarbonImmutable::parse($raw);
+        } catch (Throwable) {
+            return false;
+        }
+
+        $minutes = max(1, (int) config('services.genieacs.wifi_change_online_minutes', 15));
+
+        return $ts->gt(now()->subMinutes($minutes));
+    }
+
+    /**
+     * Konfirmasi perubahan (khusus password — nilainya tak bisa dibaca-balik
+     * dari banyak firmware) via KONSUMSI task: GenieACS menghapus task begitu
+     * perangkat mengeksekusinya pada Inform. Task hilang = diterapkan.
+     *
+     * @return array{0: bool, 1: ?string}
+     */
+    private function confirmTaskConsumed(string $deviceId, string $taskId, int $waitSeconds): array
+    {
+        if (! $this->taskPending($deviceId, $taskId)) {
+            return [true, 'Perubahan diterapkan (task dieksekusi perangkat).'];
+        }
+
+        Sleep::for($waitSeconds)->seconds();
+
+        if (! $this->taskPending($deviceId, $taskId)) {
+            return [true, 'Perubahan diterapkan (task dieksekusi setelah menunggu).'];
+        }
+
+        return [false, "perangkat belum menerapkan dalam {$waitSeconds} detik (task masih menunggu)"];
+    }
+
+    private function taskPending(string $deviceId, string $taskId): bool
+    {
+        try {
+            return $this->genieAcsClient->getTasks(['_id' => $taskId], ['_id'], 1) !== [];
+        } catch (Throwable) {
+            // Gagal cek → anggap belum terkonfirmasi (jujur), bukan sukses palsu.
+            return true;
+        }
     }
 
     /**

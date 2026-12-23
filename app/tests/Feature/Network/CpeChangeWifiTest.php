@@ -76,16 +76,74 @@ class CpeChangeWifiTest extends TestCase
         $this->assertCount(1, $this->fake->sentTasks);
     }
 
-    public function test_net_zero_deletes_task_on_non_200(): void
+    public function test_fresh_last_inform_is_online_even_when_cr_fails(): void
     {
-        $this->fake->crUp['AABBCC-Model-SN123'] = true;
-        $this->fake->sendTaskHttp['AABBCC-Model-SN123'] = 202; // tak terjangkau saat menerapkan
+        // AKAR Temuan A: fleet CMDC/CT-COM Inform ~60s tapi CR balas 202. Modem
+        // yang baru Inform HARUS dianggap online walau CR gagal → TIDAK ditolak.
+        $this->fake->crUp['AABBCC-Model-SN123'] = false; // CR tak pernah jawab
+        $this->fake->lastInform['AABBCC-Model-SN123'] = now()->toIso8601String();
+        $this->fake->sendTaskHttp['AABBCC-Model-SN123'] = 202; // CR 202 (normal fleet ini)
+        $this->setTree(['1' => ['SSID' => ['_value' => 'WifiBaru']]]); // tree pasca-terap
+
+        $log = $this->cpe()->changeWifi($this->device, [1], 'WifiBaru', null, null, channel: 'customer_wa', readBack: true);
+
+        $this->assertSame(CpeActionStatus::Delivered, $log->status);
+        $this->assertCount(1, $this->fake->sentTasks, 'Task harus di-antre (modem online via Inform).');
+        $this->assertSame([], $this->fake->deletedTasks, 'Task 202 TIDAK boleh dihapus — menunggang Inform berikutnya.');
+    }
+
+    public function test_cr_202_keeps_task_and_delivers_without_readback(): void
+    {
+        // Kontrak BARU (ganti net-nol lama): 202 = antre, BUKAN gagal. Jalur
+        // admin fire-and-forget (tanpa readBack) → Delivered, task dipertahankan.
+        $this->fake->lastInform['AABBCC-Model-SN123'] = now()->toIso8601String();
+        $this->fake->sendTaskHttp['AABBCC-Model-SN123'] = 202;
         $this->setTree(['1' => ['SSID' => ['_value' => 'Lama']]]);
 
         $log = $this->cpe()->changeWifi($this->device, [1], 'Baru', null, null, channel: 'admin');
 
+        $this->assertSame(CpeActionStatus::Delivered, $log->status);
+        $this->assertCount(1, $this->fake->sentTasks);
+        $this->assertSame([], $this->fake->deletedTasks);
+    }
+
+    public function test_stale_last_inform_and_cr_fail_rejected_offline(): void
+    {
+        $this->fake->crUp['AABBCC-Model-SN123'] = false;
+        $this->fake->lastInform['AABBCC-Model-SN123'] = now()->subHours(2)->toIso8601String(); // basi
+        $this->setTree(['1' => ['SSID' => ['_value' => 'Lama']]]);
+
+        $log = $this->cpe()->changeWifi($this->device, [1], 'Baru', null, null, channel: 'customer_wa');
+
         $this->assertSame(CpeActionStatus::Failed, $log->status);
-        $this->assertNotEmpty($this->fake->deletedTasks, 'Task non-200 harus dihapus (net-nol).');
+        $this->assertStringContainsString('offline', strtolower((string) $log->failed_reason));
+        $this->assertSame([], $this->fake->sentTasks);
+    }
+
+    public function test_password_confirmed_by_task_consumption(): void
+    {
+        // Password tak bisa dibaca-balik → sukses bila task DIKONSUMSI perangkat.
+        $this->fake->lastInform['AABBCC-Model-SN123'] = now()->toIso8601String();
+        $this->fake->sendTaskHttp['AABBCC-Model-SN123'] = 202;
+        $this->fake->keepTasksPending = false; // task langsung dikonsumsi
+        $this->setTree(['1' => ['SSID' => ['_value' => 'Wifi']]]);
+
+        $log = $this->cpe()->changeWifi($this->device, [1], null, 'rahasia12', null, channel: 'customer_wa', readBack: true);
+
+        $this->assertSame(CpeActionStatus::Delivered, $log->status);
+        $this->assertSame([], $this->fake->deletedTasks);
+    }
+
+    public function test_password_failed_when_task_still_pending(): void
+    {
+        $this->fake->lastInform['AABBCC-Model-SN123'] = now()->toIso8601String();
+        $this->fake->sendTaskHttp['AABBCC-Model-SN123'] = 202;
+        $this->fake->keepTasksPending = true; // perangkat belum eksekusi
+        $this->setTree(['1' => ['SSID' => ['_value' => 'Wifi']]]);
+
+        $log = $this->cpe()->changeWifi($this->device, [1], null, 'rahasia12', null, channel: 'customer_wa', readBack: true);
+
+        $this->assertSame(CpeActionStatus::Failed, $log->status);
     }
 
     public function test_pre_shared_key_included_when_writable(): void

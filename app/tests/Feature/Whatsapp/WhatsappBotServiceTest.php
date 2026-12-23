@@ -10,6 +10,7 @@ use App\Enums\WhatsappBotState;
 use App\Enums\WhatsappEventType;
 use App\Enums\WhatsappSessionStatus;
 use App\Jobs\ApplyCustomerWifiChangeJob;
+use App\Models\CompanyProfile;
 use App\Models\CpeActionLog;
 use App\Models\CpeDevice;
 use App\Models\Customer;
@@ -294,6 +295,80 @@ class WhatsappBotServiceTest extends TestCase
         $this->send('halo');
         $this->send('2');
         $this->assertSame(WhatsappEventType::BotWifiDailyLimit->value, $this->lastEvent());
+    }
+
+    public function test_failed_attempt_does_not_count_toward_daily_limit(): void
+    {
+        // Perbaikan 2.1 — HANYA Delivered yang menghabiskan kuota. Satu percobaan
+        // GAGAL hari ini TIDAK memblokir percobaan baru.
+        $dev = $this->device('DEV-1', ['1' => ['SSID' => ['_value' => 'WifiLama']]]);
+        CpeActionLog::create([
+            'cpe_device_id' => $dev->id,
+            'tenant_id' => $this->tenant->id,
+            'action_type' => CpeActionType::SetSsid,
+            'parameters' => ['channel' => 'customer_wa'],
+            'genieacs_task_id' => null,
+            'status' => CpeActionStatus::Failed,
+        ]);
+
+        $this->send('halo');
+        $this->send('2');
+        $this->assertSame(WhatsappEventType::BotWifiAskSsid->value, $this->lastEvent());
+    }
+
+    public function test_daily_limit_message_has_jenis_and_batas(): void
+    {
+        $dev = $this->device();
+        CpeActionLog::create([
+            'cpe_device_id' => $dev->id,
+            'tenant_id' => $this->tenant->id,
+            'action_type' => CpeActionType::SetSsid,
+            'parameters' => ['channel' => 'customer_wa'],
+            'status' => CpeActionStatus::Delivered,
+        ]);
+
+        $this->send('halo');
+        $this->send('2');
+
+        $content = (string) WhatsappMessageLog::query()->latest('id')->value('rendered_content');
+        $this->assertStringContainsString('penggantian nama WiFi', $content);
+        $this->assertStringContainsString('1 kali per hari', $content);
+    }
+
+    public function test_invalid_band_choice_lists_numbered_options(): void
+    {
+        // Perbaikan 2.2 — pilihan ditulis BERNOMOR KE BAWAH, bukan menyamping.
+        $this->device('DEV-1', [
+            '1' => ['SSID' => ['_value' => 'Wifi24']],
+            '5' => ['SSID' => ['_value' => 'Wifi5']],
+        ]);
+        $this->send('halo');
+        $this->send('2');
+        $this->assertSame(WhatsappEventType::BotWifiChooseBand->value, $this->lastEvent());
+
+        $this->send('9'); // tidak dikenali
+        $this->assertSame(WhatsappEventType::BotInvalidChoice->value, $this->lastEvent());
+        $content = (string) WhatsappMessageLog::query()->latest('id')->value('rendered_content');
+        $this->assertStringContainsString('1. 2.4 GHz', $content);
+        $this->assertStringContainsString('2. 5 GHz', $content);
+        $this->assertStringContainsString('3. Keduanya', $content);
+        $this->assertStringNotContainsString('Balas 1 (2.4 GHz), 2 (5 GHz)', $content);
+    }
+
+    public function test_customer_menu_uses_legal_name_not_brand(): void
+    {
+        // Keputusan D — {perusahaan} di bot = legal_name (bukan brand_name).
+        CompanyProfile::create([
+            'tenant_id' => $this->tenant->id,
+            'legal_name' => 'PT Legal Resmi',
+            'brand_name' => 'BRAND TOKEN',
+        ]);
+
+        $this->send('halo');
+
+        $content = (string) WhatsappMessageLog::query()->latest('id')->value('rendered_content');
+        $this->assertStringContainsString('PT Legal Resmi', $content);
+        $this->assertStringNotContainsString('BRAND TOKEN', $content);
     }
 
     // ── Pembayaran ───────────────────────────────────────────────────────

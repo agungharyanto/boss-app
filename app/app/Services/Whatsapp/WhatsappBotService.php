@@ -2,6 +2,7 @@
 
 namespace App\Services\Whatsapp;
 
+use App\Enums\CpeActionStatus;
 use App\Enums\CpeActionType;
 use App\Enums\InvoiceStatus;
 use App\Enums\OutageScopeType;
@@ -296,9 +297,10 @@ class WhatsappBotService
     {
         $phone = $session->phone_number;
 
-        // Batas harian di depan.
+        // Batas harian DI DEPAN (perbaikan 2.1) — bila kuota hari ini sudah
+        // terpakai, langsung pesan batas TANPA submenu band/modem.
         if ($this->overDailyLimit($customer, $action, $settings)) {
-            $this->reply(WhatsappEventType::BotWifiDailyLimit, $tenantId, $phone, $customer, $resellerId, [], $settings);
+            $this->reply(WhatsappEventType::BotWifiDailyLimit, $tenantId, $phone, $customer, $resellerId, $this->dailyLimitVars($action, $settings), $settings);
             $this->sessions->endConversation($session);
 
             return;
@@ -408,7 +410,7 @@ class WhatsappBotService
         }
 
         if ($customer === null || $chosen === null || $chosen === []) {
-            $this->invalid($tenantId, $phone, $customer, $resellerId, $settings, 'Balas 1 (2.4 GHz), 2 (5 GHz), atau 3 (keduanya).');
+            $this->invalid($tenantId, $phone, $customer, $resellerId, $settings, 'Mohon balas angka:'.PHP_EOL.'1. 2.4 GHz'.PHP_EOL.'2. 5 GHz'.PHP_EOL.'3. Keduanya');
 
             return;
         }
@@ -474,14 +476,14 @@ class WhatsappBotService
         }
 
         if ($digit !== '1' || $customer === null) {
-            $this->invalid($tenantId, $phone, $customer, $resellerId, $settings, 'Balas 1 untuk menerapkan, atau 2 untuk ketik ulang.');
+            $this->invalid($tenantId, $phone, $customer, $resellerId, $settings, 'Mohon balas angka:'.PHP_EOL.'1. Ya, terapkan'.PHP_EOL.'2. Ketik ulang');
 
             return;
         }
 
         // Batas harian (cek ulang, anti balapan).
         if ($this->overDailyLimit($customer, $action, $settings)) {
-            $this->reply(WhatsappEventType::BotWifiDailyLimit, $tenantId, $phone, $customer, $resellerId, [], $settings);
+            $this->reply(WhatsappEventType::BotWifiDailyLimit, $tenantId, $phone, $customer, $resellerId, $this->dailyLimitVars($action, $settings), $settings);
             $this->sessions->endConversation($session);
 
             return;
@@ -518,7 +520,9 @@ class WhatsappBotService
             return;
         }
 
-        $online = $this->cpe->probeReachable($modem);
+        // Perbaikan A — keterjangkauan dari kesegaran Inform (bukan CR sinkron
+        // yang keliru mencap offline fleet ini).
+        $online = $this->cpe->isReachable($modem);
 
         if ($online) {
             $this->reply(WhatsappEventType::BotOutageOnline, $tenantId, $phone, $customer, $resellerId, [
@@ -630,12 +634,11 @@ class WhatsappBotService
     private function reply(WhatsappEventType $event, int $tenantId, string $phone, ?Customer $customer, ?int $resellerId, array $extraVars, WhatsappBotSetting $settings): void
     {
         $company = $this->company->resolveFor($tenantId, $resellerId);
-        $perusahaan = $company['brand_name'] !== '' ? $company['brand_name'] : ($company['legal_name'] !== '' ? $company['legal_name'] : '');
 
         $vars = array_merge([
             'salam' => Greeting::salam(),
             'nama' => $customer?->name ?? '',
-            'perusahaan' => $perusahaan,
+            'perusahaan' => self::companyDisplayName($company),
         ], $extraVars);
 
         $this->gateway->buildAndQueueForRecipient(
@@ -698,6 +701,38 @@ class WhatsappBotService
         };
     }
 
+    /**
+     * v0.29.3 (keputusan D) — nama perusahaan untuk pesan bot ke PELANGGAN:
+     * legal_name DULU (mis. "PT Bajastu Teknologi Waringin"), baru brand_name.
+     * Sengaja BERBEDA dari invoice/kuitansi (brand_name dulu) — {perusahaan} di
+     * bot = identitas resmi ISP ke pelanggan, bukan brand token. Dipakai bersama
+     * oleh reply() dan ApplyCustomerWifiChangeJob.
+     *
+     * @param  array<string, mixed>  $company  hasil CompanyProfileService::resolveFor
+     */
+    public static function companyDisplayName(array $company): string
+    {
+        $legal = (string) ($company['legal_name'] ?? '');
+        if ($legal !== '') {
+            return $legal;
+        }
+
+        return (string) ($company['brand_name'] ?? '');
+    }
+
+    /**
+     * Variabel template batas harian WiFi (perbaikan 2.1): {jenis} + {batas}.
+     *
+     * @return array<string, string>
+     */
+    private function dailyLimitVars(string $action, WhatsappBotSetting $settings): array
+    {
+        $jenis = $action === 'password' ? 'penggantian password WiFi' : 'penggantian nama WiFi';
+        $limit = $action === 'password' ? $settings->password_daily_limit : $settings->ssid_daily_limit;
+
+        return ['jenis' => $jenis, 'batas' => (string) max(0, (int) $limit)];
+    }
+
     private function overDailyLimit(Customer $customer, string $action, WhatsappBotSetting $settings): bool
     {
         $type = $action === 'password' ? CpeActionType::SetPassword : CpeActionType::SetSsid;
@@ -708,11 +743,16 @@ class WhatsappBotService
             return false;
         }
 
+        // v0.29.3 (perbaikan 2.1) — HANYA perubahan BERHASIL (Delivered) yang
+        // menghabiskan kuota harian. Percobaan yang gagal (modem offline, gagal
+        // baca-balik, task tak terkonfirmasi) TIDAK dihitung → pelanggan boleh
+        // coba lagi. (Dulu dihitung "punya genieacs_task_id" = proxy sampai-ke-
+        // modem, yang keliru menghitung kegagalan baca-balik sebagai terpakai.)
         $count = CpeActionLog::query()
             ->whereIn('cpe_device_id', $deviceIds)
             ->where('action_type', $type->value)
             ->where('parameters->channel', 'customer_wa')
-            ->whereNotNull('genieacs_task_id')
+            ->where('status', CpeActionStatus::Delivered->value)
             ->whereDate('created_at', now()->setTimezone(Greeting::TIMEZONE)->toDateString())
             ->count();
 

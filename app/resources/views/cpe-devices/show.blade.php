@@ -225,6 +225,14 @@
         </div>
     </div>
 
+    {{-- v0.29.3 (2.5) — permintaan ganti WiFi via bot yang gagal otomatis &
+         perlu dikerjakan teknisi manual (panel muncul hanya bila ADA yang
+         pending). Komponen menggate dirinya sendiri; password baru hanya tampil
+         untuk izin cpe_devices.manage. --}}
+    <div class="mt-6">
+        @livewire('network.cpe-wifi-manual-requests', ['cpeDevice' => $device], key('cpe-wifi-manual-requests-'.$device->id))
+    </div>
+
     {{-- v0.8.3 — full-width RX Power graph section, moved out of the
          "Status Jaringan" panel (which now only holds instant-reading
          fields) so the graph gets the full content width instead of being

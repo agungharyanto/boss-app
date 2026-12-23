@@ -306,6 +306,10 @@ enum WhatsappEventType: string
     case BotOutageOnline = 'bot_outage_online';
     case BotNewInfoPackage = 'bot_new_info_package';
     case BotNewSubscriberAsk = 'bot_new_subscriber_ask';
+    // v0.29.3 (2.5) — ringkasan ke GRUP teknisi saat ganti WiFi bot GAGAL
+    // diterapkan otomatis (diteruskan via route outage_group_alert). Password
+    // TIDAK ditulis di grup — hanya "lihat di BOSS" + link Detail CPE.
+    case BotWifiManualHandoff = 'bot_wifi_manual_handoff';
 
     public function label(): string
     {
@@ -357,6 +361,7 @@ enum WhatsappEventType: string
             self::BotOutageOnline => 'Bot — Modem Terpantau Online',
             self::BotNewInfoPackage => 'Bot — Info Paket & Pemasangan Baru',
             self::BotNewSubscriberAsk => 'Bot — Nomor Baru: Minta Data Pelanggan',
+            self::BotWifiManualHandoff => 'Bot — WiFi: Handoff Manual ke Teknisi',
         };
     }
 
@@ -396,7 +401,8 @@ enum WhatsappEventType: string
             self::BotOutageDown,
             self::BotOutageOnline,
             self::BotNewInfoPackage,
-            self::BotNewSubscriberAsk => 'Bot Pelanggan',
+            self::BotNewSubscriberAsk,
+            self::BotWifiManualHandoff => 'Bot Pelanggan',
             default => 'Umum',
         };
     }
@@ -437,9 +443,11 @@ enum WhatsappEventType: string
             self::BotCsHandoff => ['{salam}', '{nama}', '{perusahaan}', '{catatan}'],
             self::BotPaymentBill => ['{nama}', '{daftar_tagihan}', '{perusahaan}'],
             self::BotPaymentNoBill, self::BotPaymentProofReceived,
-            self::BotWifiNoModem, self::BotWifiOffline, self::BotWifiDailyLimit,
+            self::BotWifiNoModem, self::BotWifiOffline,
             self::BotWifiProcessing, self::BotWifiFailed,
             self::BotWifiAskSsid, self::BotWifiAskPassword, self::BotWifiChooseBand => ['{nama}', '{perusahaan}'],
+            self::BotWifiDailyLimit => ['{nama}', '{jenis}', '{batas}', '{perusahaan}'],
+            self::BotWifiManualHandoff => ['{jenis}', '{band}', '{nama}', '{cid}', '{sn}', '{mac}', '{nilai_baru}', '{alasan}', '{link}'],
             self::BotWifiChooseModem => ['{nama}', '{daftar_modem}'],
             self::BotWifiInvalidValue => ['{nama}', '{aturan}'],
             self::BotWifiConfirm => ['{nama}', '{ringkasan}'],

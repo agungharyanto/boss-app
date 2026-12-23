@@ -35,6 +35,16 @@ class WhatsappMessageTemplateSeeder extends Seeder
     /** v0.10.4 (perbaikan) — pembungkus lama outage_customer_notice (pra-teks-penuh). */
     private const LEGACY_OUTAGE_NOTICE = '{outage_message}';
 
+    /**
+     * v0.29.3 (perbaikan uji live) — teks bawaan LAMA bot_wifi_failed /
+     * bot_wifi_daily_limit (sebelum: "teruskan ke CS" → "teruskan ke teknisi";
+     * batas jadi {jenis}/{batas}). Template tenant yang isinya PERSIS ini (belum
+     * diedit admin) diperbarui; yang sudah diedit dibiarkan + dilaporkan.
+     */
+    private const LEGACY_BOT_WIFI_FAILED = 'Mohon maaf Bapak/Ibu {nama}, perubahan WiFi belum berhasil diterapkan. Kami teruskan ke CS untuk dibantu ya 🙏 — {perusahaan}';
+
+    private const LEGACY_BOT_WIFI_DAILY_LIMIT = 'Mohon maaf Bapak/Ibu {nama}, batas perubahan WiFi untuk hari ini sudah tercapai. Silakan coba lagi besok, atau hubungi CS jika mendesak 🙏 — {perusahaan}';
+
     public function run(): void
     {
         $defaults = [
@@ -121,13 +131,16 @@ class WhatsappMessageTemplateSeeder extends Seeder
             WhatsappEventType::BotWifiConfirm->value => '{ringkasan}'.PHP_EOL.'Balas:'.PHP_EOL.'1. Ya, terapkan'.PHP_EOL.'2. Ketik ulang',
             WhatsappEventType::BotWifiProcessing->value => 'Baik Bapak/Ibu {nama}, sedang kami proses. WiFi Anda akan terputus sebentar lalu tersambung kembali dengan pengaturan baru. Mohon tunggu ±1 menit ya 🙏 — {perusahaan}',
             WhatsappEventType::BotWifiSuccess->value => 'Berhasil ✅ Bapak/Ibu {nama}. {hasil}'.PHP_EOL.'Silakan sambungkan ulang perangkat Anda ke WiFi dengan pengaturan baru. Terima kasih — {perusahaan}',
-            WhatsappEventType::BotWifiFailed->value => 'Mohon maaf Bapak/Ibu {nama}, perubahan WiFi belum berhasil diterapkan. Kami teruskan ke CS untuk dibantu ya 🙏 — {perusahaan}',
+            WhatsappEventType::BotWifiFailed->value => 'Mohon maaf Bapak/Ibu {nama}, perubahan WiFi belum berhasil diterapkan otomatis. Permintaan Anda sudah kami teruskan ke teknisi untuk dikerjakan manual ya 🙏 Terima kasih atas kesabarannya — {perusahaan}',
             WhatsappEventType::BotWifiOffline->value => 'Mohon maaf Bapak/Ibu {nama}, modem Anda sedang offline/bermasalah sehingga perubahan WiFi belum bisa dilakukan sekarang. Jika internet Anda sedang mati, balas MENU lalu pilih 4 untuk pengecekan gangguan. — {perusahaan}',
-            WhatsappEventType::BotWifiDailyLimit->value => 'Mohon maaf Bapak/Ibu {nama}, batas perubahan WiFi untuk hari ini sudah tercapai. Silakan coba lagi besok, atau hubungi CS jika mendesak 🙏 — {perusahaan}',
+            WhatsappEventType::BotWifiDailyLimit->value => 'Mohon maaf Bapak/Ibu {nama}, {jenis} hanya bisa dilakukan {batas} kali per hari dan kuota hari ini sudah digunakan. Silakan coba lagi besok, atau ketik MENU untuk bantuan lain 🙏 — {perusahaan}',
             WhatsappEventType::BotOutageDown->value => 'Bapak/Ibu {nama}, kami cek dan memang terdeteksi gangguan pada koneksi Anda. {keterangan}'.PHP_EOL.'Nomor laporan: {kode}'.PHP_EOL.'Tim teknisi kami sedang menanganinya. Terima kasih atas kesabarannya 🙏 — {perusahaan}',
             WhatsappEventType::BotOutageOnline->value => 'Bapak/Ibu {nama}, modem Anda saat ini terpantau ONLINE ✅. {saran}'.PHP_EOL.'Jika masih bermasalah, balas MENU lalu pilih 5 agar dibantu CS. — {perusahaan}',
             WhatsappEventType::BotNewInfoPackage->value => '{salam} 👋 Terima kasih atas minat Anda berlangganan {perusahaan}. Tim CS kami akan segera menghubungi Anda untuk menjelaskan pilihan paket, biaya pemasangan, dan ketersediaan jaringan di lokasi Anda. Mohon tunggu ya 🙏',
             WhatsappEventType::BotNewSubscriberAsk->value => 'Baik, untuk kami daftarkan nomor ini ke akun Anda, silakan kirim dalam satu pesan:'.PHP_EOL.'• Nama pelanggan'.PHP_EOL.'• Alamat pemasangan atau ID pelanggan'.PHP_EOL.'Nanti akan kami teruskan ke admin untuk diverifikasi. Terima kasih — {perusahaan}',
+            // v0.29.3 (2.5) — ringkasan ke GRUP teknisi saat ganti WiFi bot GAGAL.
+            // PASSWORD TIDAK PERNAH ditulis di sini (hanya "lihat di BOSS" + link).
+            WhatsappEventType::BotWifiManualHandoff->value => '🔧 *Permintaan ganti WiFi — perlu dikerjakan MANUAL*'.PHP_EOL.'Jenis: {jenis} ({band})'.PHP_EOL.'Pelanggan: {nama} (CID {cid})'.PHP_EOL.'Modem: SN {sn} · MAC {mac}'.PHP_EOL.'{nilai_baru}'.PHP_EOL.'Alasan gagal otomatis: {alasan}'.PHP_EOL.'Detail & password baru (khusus staf login): {link}'.PHP_EOL.'Mohon dikerjakan manual ya 🙏',
         ];
 
         Tenant::all()->each(function (Tenant $tenant) use ($defaults) {
@@ -188,6 +201,20 @@ class WhatsappMessageTemplateSeeder extends Seeder
 
         $this->command?->info("payment_received: {$prUpdated} template diperbarui ke bawaan baru, {$prLeftEdited} dibiarkan (sudah diedit admin).");
 
+        // v0.29.3 (perbaikan uji live) — bot_wifi_failed & bot_wifi_daily_limit:
+        // pola legacy-match yang sama. HANYA update yang isinya PERSIS bawaan
+        // lama (belum diedit admin); yang sudah diedit dibiarkan.
+        $this->updateLegacyBotTemplate(
+            WhatsappEventType::BotWifiFailed->value,
+            self::LEGACY_BOT_WIFI_FAILED,
+            $defaults[WhatsappEventType::BotWifiFailed->value],
+        );
+        $this->updateLegacyBotTemplate(
+            WhatsappEventType::BotWifiDailyLimit->value,
+            self::LEGACY_BOT_WIFI_DAILY_LIMIT,
+            $defaults[WhatsappEventType::BotWifiDailyLimit->value],
+        );
+
         // v0.10.4 (perbaikan) — outage_customer_notice dulu = pembungkus
         // '{outage_message}' (teks disusun dari outage_settings). Kini teks
         // penuh ada di template. Template tenant yang isinya PERSIS pembungkus
@@ -210,5 +237,29 @@ class WhatsappMessageTemplateSeeder extends Seeder
             });
 
         $this->command?->info("outage_customer_notice: {$ocUpdated} template diperbarui dari pembungkus lama, {$ocLeft} dibiarkan (sudah diedit admin).");
+    }
+
+    /**
+     * Update template tenant (reseller_id null) HANYA bila isinya PERSIS teks
+     * bawaan lama (belum diedit admin). Pola sama dengan invoice_issued dkk.
+     */
+    private function updateLegacyBotTemplate(string $eventType, string $legacy, string $new): void
+    {
+        $updated = 0;
+        $leftEdited = 0;
+        WhatsappMessageTemplate::withoutGlobalScopes()
+            ->where('event_type', $eventType)
+            ->whereNull('reseller_id')
+            ->get()
+            ->each(function (WhatsappMessageTemplate $tpl) use ($legacy, $new, &$updated, &$leftEdited) {
+                if ($tpl->content === $legacy) {
+                    $tpl->update(['content' => $new]);
+                    $updated++;
+                } elseif ($tpl->content !== $new) {
+                    $leftEdited++;
+                }
+            });
+
+        $this->command?->info("{$eventType}: {$updated} template diperbarui ke bawaan baru, {$leftEdited} dibiarkan (sudah diedit admin).");
     }
 }
